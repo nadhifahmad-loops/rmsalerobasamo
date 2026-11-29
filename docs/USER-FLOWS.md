@@ -142,3 +142,14 @@ Pada semua kondisi tersebut, tampilkan status yang jelas dan jangan membuat data
 4. Pada edit, memilih berkas baru mengganti foto lama; tombol “Hapus foto” menghapus foto dan mengosongkan `image_path`.
 5. File lama hanya dihapus setelah transaksi database berhasil. Jika upload gagal, foto lama tetap terpasang.
 6. Kasir melihat foto pada kartu katalog, detail Open Order, dan keranjang takeaway; foto tidak mengubah snapshot transaksi.
+
+## 9. Membayar tagihan langganan via Midtrans
+
+1. Saat trial atau periode berakhir, scheduler membuat invoice dengan nominal dan nama paket yang disimpan sebagai snapshot.
+2. Owner/admin membuka `/subscription`, memilih tagihan berstatus "Belum dibayar" atau "Ditolak", lalu menekan "Bayar via Midtrans".
+3. Backend membuat `gateway_order_id` baru, mengirim nominal dari database ke Midtrans, dan mengarahkan browser ke halaman pembayaran gateway. Browser tidak menentukan nominal.
+4. Invoice berstatus "Menunggu pembayaran". Jika halaman pembayaran tertutup, tenant dapat membuka tautan "Lanjutkan pembayaran" pada tagihan yang sama.
+5. Setelah tenant membayar, Midtrans mengirim webhook. Aplikasi memverifikasi signature dan nominal, lalu menandai pembayaran lunas dan mengaktifkan langganan untuk periode pada invoice. Tidak ada periode gratis tambahan.
+6. Jika webhook tidak dapat diterima (misalnya staging lokal tanpa URL publik), job rekonsiliasi tiap jam menarik status transaksi dan memberikan hasil yang sama.
+7. Jika pembayaran kedaluwarsa, dibatalkan, atau ditolak, tenant melihat alasan pada `/subscription` dan dapat memulai pembayaran baru. Riwayat percobaan lama tetap tersimpan.
+8. Super Admin di `/platform/invoices` melihat status gateway dan riwayat, bukan lagi tombol setujui/tolak manual.

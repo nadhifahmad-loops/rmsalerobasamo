@@ -28,11 +28,17 @@ export interface SubscriptionPayment {
     payment_number: string;
     amount: number;
     payment_method: string;
-    proof_url: string;
+    gateway: string | null;
+    gateway_order_id: string | null;
+    gateway_reference: string | null;
+    gateway_status: string | null;
+    gateway_redirect_url: string | null;
+    proof_url: string | null;
     note: string | null;
     status: 'pending' | 'paid' | 'rejected';
     submitted_at: string | null;
     verified_at: string | null;
+    paid_at: string | null;
     rejection_reason: string | null;
 }
 

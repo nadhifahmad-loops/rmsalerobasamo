@@ -143,6 +143,7 @@ Audit minimal untuk:
 - Pembuatan dan pembatalan order.
 - Perubahan item pada order aktif.
 - Pembayaran.
+- Konfirmasi atau kegagalan pembayaran subscription oleh gateway (`tenant_id = null`).
 - Penutupan shift.
 - Perubahan role/akun.
 - Perubahan pengaturan pajak/biaya.
@@ -175,19 +176,23 @@ Audit log mencatat actor, action, entity, entity ID, timestamp, dan metadata yan
 4. Generator `subscriptions:generate-invoices` berjalan harian pada `01:00 Asia/Jakarta` dengan `withoutOverlapping()` dan melewati subscription `grandfathered`.
 5. Satu subscription hanya boleh memiliki satu invoice per `period_start`. Constraint unique `(subscription_id, period_start)` mengikat aturan ini di database.
 6. Pembuatan invoice menandai subscription `past_due` bila status sebelumnya masih `trial` atau `active`.
-7. Status invoice: `unpaid`, `pending_verification`, `paid`, dan `rejected`. Alasan penolakan wajib disimpan saat invoice ditolak.
+7. Status invoice: `unpaid`, `pending_verification`, `paid`, dan `rejected`. `pending_verification` berarti pembayaran sedang menunggu konfirmasi gateway. Alasan penolakan wajib disimpan saat invoice ditolak.
 
-### 11.4 Bukti pembayaran dan verifikasi
+### 11.4 Pembayaran Midtrans dan konfirmasi otomatis
 
-1. Pembayaran subscription wajib memakai transfer manual dan mengunggah bukti; tidak ada verifikasi otomatis.
-2. Hanya owner/admin tenant yang boleh mengunggah bukti untuk invoice milik tenantnya. Invoice tenant lain harus terasa tidak ada (404) dan tidak boleh ditulis.
-3. Nominal pembayaran diambil backend dari `subscription_invoices.amount`; nilai yang dikirim browser diabaikan.
-4. Mengunggah bukti mengubah status pembayaran menjadi `pending` dan invoice menjadi `pending_verification`.
-5. Super Admin dapat menyetujui atau menolak pembayaran `pending`. Pembayaran yang sudah `paid` tidak boleh disetujui ulang; pembayaran yang sudah `rejected` tidak boleh ditolak ulang.
-6. Penolakan mencatat alasan, verifier, dan waktu, lalu mengubah invoice menjadi `rejected`. Tenant boleh mengirim bukti baru; pembayaran lama tetap tersimpan sebagai histori.
-7. Persetujuan dan penolakan ditulis di `audit_logs` dengan `tenant_id = null` melalui `AuditLog::recordPlatform()`; akun tenant tidak boleh menulis audit platform.
-8. Pembayaran subscription disimpan di `subscription_payments`, terpisah dari `payments` POS, dan tidak pernah masuk omzet maupun laporan penjualan tenant.
-9. `MRR` platform = jumlah `subscription_plans.price` untuk subscription berstatus `active`. `Pendapatan` platform = jumlah `subscription_payments.amount` berstatus `paid`. Keduanya tidak mencampur status lain.
+1. Pembayaran subscription memakai Midtrans. Tenant tidak mengirim bukti transfer manual dan Super Admin tidak menyetujui invoice satu per satu.
+2. Hanya owner/admin tenant yang boleh memulai pembayaran untuk invoice milik tenantnya. Invoice tenant lain harus terasa tidak ada (404) dan tidak boleh ditulis.
+3. Nominal charge diambil backend dari `subscription_invoices.amount`; nilai yang dikirim browser diabaikan.
+4. Setiap percobaan membuat `gateway_order_id` unik yang disimpan di `subscription_payments` bersama `gateway`, `gateway_status`, dan `gateway_redirect_url`.
+5. Membuat sesi pembayaran mengubah status payment menjadi `pending` dan invoice menjadi `pending_verification`.
+6. Webhook `POST /billing/midtrans/notify` wajib diverifikasi dengan `sha512(order_id + status_code + gross_amount + server_key)` dan `hash_equals`. Signature salah atau nominal yang tidak cocok dengan invoice ditolak tanpa mengubah data.
+7. `settlement`, atau `capture` dengan `fraud_status = accept`, mengubah payment dan invoice menjadi `paid`, lalu mengaktifkan subscription untuk periode pada invoice. Tidak ada periode gratis tambahan.
+8. `expire`, `cancel`, atau `deny` mengubah payment menjadi `rejected` dengan alasan, invoice menjadi `rejected`, dan subscription tetap `past_due`. Tenant boleh memulai pembayaran baru; pembayaran lama tetap tersimpan sebagai histori.
+9. Webhook berulang atau dua konfirmasi bersamaan tidak boleh membuat payment kedua, mengubah status terminal, atau menulis audit kedua. Gunakan lock baris invoice dan unique `gateway_reference`.
+10. Konfirmasi otomatis berjalan tanpa akun login, sehingga audit ditulis lewat `AuditLog::recordSystem()` dengan `tenant_id = null` dan `user_id = null`. Prosedur pemulihan oleh Super Admin memakai `recordPlatform()`.
+11. Job `subscriptions:reconcile-midtrans` berjalan tiap jam dengan `withoutOverlapping()`. Ini jalur konfirmasi utama saat staging belum memiliki URL publik untuk webhook.
+12. Pembayaran subscription disimpan di `subscription_payments`, terpisah dari `payments` POS, dan tidak pernah masuk omzet maupun laporan penjualan tenant.
+13. `MRR` platform = jumlah `subscription_plans.price` untuk subscription berstatus `active`. `Pendapatan` platform = jumlah `subscription_payments.amount` berstatus `paid`. Keduanya tidak mencampur status lain.
 
 ## 12. Asumsi untuk dikonfirmasi
 
@@ -202,3 +207,4 @@ Audit log mencatat actor, action, entity, entity ID, timestamp, dan metadata yan
 - Apakah invoice harus dikirim lewat email/WhatsApp otomatis? (Implementasi Phase 2: tenant melihat tagihan di `/subscription`.)
 - Apakah tenant `inactive` boleh tetap mengirim bukti pembayaran? (Implementasi Phase 2: boleh, seperti `suspended`.)
 - Apakah denda keterlambatan atau pemutusan otomatis diperlukan? (Implementasi Phase 2: tidak ada; status tenant diubah manual oleh Super Admin.)
+- Sandbox Midtrans dengan server key pemilik belum diuji; automated test memakai HTTP fake dan tanda tangan buatan.

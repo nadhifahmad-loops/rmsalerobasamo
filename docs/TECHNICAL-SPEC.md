@@ -43,8 +43,8 @@ Modul awal:
 7. Reports.
 8. Audit & Settings (profil usaha, pengaturan struk, pajak/biaya sesuai kebijakan).
 9. Tenancy & Registration (tenant, konteks tenant, registrasi trial, isolasi data).
-10. Subscription & Billing (paket, subscription, invoice, bukti transfer, verifikasi).
-11. Platform Administration (dashboard, kelola paket/tenant, verifikasi invoice).
+10. Subscription & Billing (paket, subscription, invoice, pembayaran Midtrans, konfirmasi webhook/rekonsiliasi).
+11. Platform Administration (dashboard, kelola paket/tenant, riwayat invoice).
 
 Setiap modul sebaiknya memiliki controller/request/policy/action/model/test sesuai kebutuhan. Jangan memaksakan struktur folder yang kompleks bila konvensi Laravel sudah cukup.
 
@@ -109,8 +109,8 @@ Nama route dan payload final mengikuti konvensi proyek, tetapi proses bisnis min
 | Open/close shift | Rekonsiliasi kas | Lock dan validasi shift aktif |
 | Register tenant | Buat tenant + owner + trial | Atomic, username/email unik global, wajib pilih paket |
 | Generate invoices | Tagih periode yang berakhir | Sekali per periode, lewati grandfathered, idempoten |
-| Upload bukti bayar | Kirim bukti transfer subscription | Owner/admin tenant, nominal dari DB, hanya invoice sendiri |
-| Verify payment | Setujui/tolak bukti | Super Admin, audit `tenant_id = null`, tanpa approval ganda |
+| Mulai pembayaran subscription | Buat charge Midtrans untuk invoice | Owner/admin tenant, nominal dari DB, hanya invoice sendiri |
+| Konfirmasi pembayaran gateway | Verifikasi webhook dan rekonsiliasi status | Signature dan nominal divalidasi, idempoten, audit platform tanpa user |
 
 Semua endpoint mutasi harus memerlukan autentikasi dan authorization. Request dari browser tidak boleh menentukan harga final, paid status, cashier ID, atau permission.
 
@@ -279,17 +279,27 @@ Sebelum merge/release:
 ### Route dan controller
 
 - `GET/POST /register` — `RegisteredUserController` + `RegisterRequest`; hanya tamu, memakai `RegistrationService`.
-- `GET /subscription`, `POST /subscription/invoices/{invoice}/proof` — `Subscription\SubscriptionController` + `SubscriptionProofRequest`. Route ini sengaja tidak memakai middleware `tenant.active` agar tenant suspended tetap dapat membayar dan memulihkan akses.
-- `/platform` — `Platform\{Dashboard,Plan,Tenant,Invoice}Controller` dengan middleware `platform`. Semua FormRequest platform juga men-duplikasi cek `platform_admins` sebagai defense in depth.
-- Approval/reject memakai `SubscriptionBillingService`, berjalan tanpa `TenantContext` agar `AuditLog::recordPlatform()` menerima konteks platform.
+- `GET /subscription`, `POST /subscription/invoices/{invoice}/pay` — `Subscription\SubscriptionController` dan `PayInvoiceController`. Route ini sengaja tidak memakai middleware `tenant.active` agar tenant suspended tetap dapat membayar dan memulihkan akses.
+- `POST /billing/midtrans/notify` — `MidtransNotificationController`, tanpa auth dan dikecualikan dari CSRF. Autorisasi diganti verifikasi signature dan nominal.
+- `/platform` — `Platform\{Dashboard,Plan,Tenant,Invoice}Controller` dengan middleware `platform`. Halaman invoice bersifat read-only untuk konfirmasi gateway.
+- Konfirmasi/rejection memakai `SubscriptionBillingService` tanpa `TenantContext`. `AuditLog::recordSystem()` dipakai untuk aktor gateway, sementara `recordPlatform()` hanya untuk prosedur pemulihan oleh Super Admin.
 
 ### Service dan aturan implementasi
 
 - `RegistrationService::register()` membuat `Tenant`, `BusinessSetting`, `User` owner + role, dan `Subscription` trial dalam satu `DB::transaction()`. Kegagalan karena unique constraint melempar `QueryException` dan menggulung seluruh baris; konteks tenant dikembalikan di `finally`.
-- `SubscriptionBillingService` memusatkan generate invoice, upload bukti, approve, dan reject. Nominal selalu dibaca dari database. Approve/reject memakai lock baris dan menolak transisi status yang tidak sah.
+- `SubscriptionBillingService` memusatkan generate invoice, inisiasi pembayaran, konfirmasi, dan rejection. Nominal selalu dibaca dari database. Konfirmasi memakai lock baris dan menolak transisi status yang tidak sah.
 - `SubscriptionsGenerateInvoicesCommand` dijadwalkan harian `01:00 Asia/Jakarta` dengan `withoutOverlapping()` di `routes/console.php`. Generator memakai `trial_ends_at` sebagai `period_start` bila dijalankan sebelum trial benar-benar habis dan mengandalkan unique `(subscription_id, period_start)` untuk idempotensi.
 - Model langganan memakai `BelongsToTenant` kecuali `SubscriptionPlan`. `SubscriptionInvoice::payments()` secara eksplisit memakai foreign key `invoice_id`.
-- `config/pos/billing.php` memuat batas dan ukuran bukti pembayaran; validasi mengikuti konfigurasi tersebut.
+- `config/pos/billing.php` memuat batas trial, ukuran halaman, dan batas ukuran bukti lama; jalur Midtrans tidak menerima upload.
+
+### 19. Catatan implementasi Phase 3 — billing Midtrans
+
+- `MidtransGateway` adalah satu-satunya tempat yang memanggil Snap API dan Status API. Kredensial dibaca dari `config('services.midtrans')` dan tidak pernah dikirim ke browser atau log.
+- `createCharge()` mengirim `order_id`, `gross_amount` dari invoice, snapshot paket, dan nama tenant. Browser hanya menerima `redirect_url`; status `paid` tidak pernah dipercaya dari sisi klien.
+- Webhook memakai `hash_equals()` terhadap `sha512(order_id + status_code + gross_amount + server_key)`. Nominal dibandingkan dengan invoice sebelum status diubah.
+- `applyGatewayStatus()` menolak payment yang sudah berstatus terminal, mengunci payment, lalu memanggil `approvePayment()` atau `rejectPayment()` pada invoice yang sama. Unique `gateway_order_id` dan `gateway_reference` mengikat idempotensi di database.
+- `subscriptions:reconcile-midtrans` berjalan tiap jam dengan `withoutOverlapping()` dan memakai Status API; ini jalur utama saat staging lokal belum bisa menerima webhook publik.
+- Migration `2026_11_29_000001_add_gateway_fields_to_subscription_payments.php` bersifat additif dan membuat `proof_path` nullable agar payment lama tetap terbaca sebagai histori.
 
 ### Frontend
 

@@ -12,7 +12,7 @@
 
 Aplikasi Point of Sale (POS) berbasis web untuk mendukung pencatatan pesanan, pengelolaan meja, pembayaran, struk, shift kasir, dan laporan penjualan rumah makan Padang.
 
-Produk dikembangkan sebagai platform POS multi-tenant: satu deployment melayani beberapa rumah makan dengan data yang terisolasi, masa trial satu bulan, paket langganan, dan billing manual yang diverifikasi Super Admin. Alur POS inti tetap menjadi sumber omzet; pembayaran langganan adalah produk terpisah dan tidak masuk laporan penjualan usaha.
+Produk dikembangkan sebagai platform POS multi-tenant: satu deployment melayani beberapa rumah makan dengan data yang terisolasi, masa trial satu bulan, paket langganan, dan billing Midtrans yang dikonfirmasi lewat webhook/rekonsiliasi. Alur POS inti tetap menjadi sumber omzet; pembayaran langganan adalah produk terpisah dan tidak masuk laporan penjualan usaha.
 
 Sistem harus dapat digunakan melalui desktop, tablet, dan smartphone. Pada layar mobile, pengalaman harus dirancang menyerupai aplikasi mobile dengan navigasi dan interaksi yang sesuai layar sentuh.
 
@@ -113,7 +113,7 @@ Tidak dapat:
 - Penggabungan/pemindahan meja.
 - Floor plan drag-and-drop.
 - Multi-cabang.
-- Integrasi payment gateway/QRIS otomatis.
+- Integrasi payment gateway/QRIS otomatis untuk pembayaran order POS (tagihan langganan platform memakai Midtrans, lihat §7.2).
 - Order online dan QR ordering.
 - Program loyalitas/CRM.
 - Offline transaction synchronization.
@@ -302,12 +302,12 @@ Browser modern desktop, Android, dan iOS. Halaman operasional utama harus dapat 
 - Tidak ada tombol utama yang hanya menjadi placeholder.
 - Registrasi publik membuat tenant, owner, dan trial satu bulan secara atomik; kegagalan apa pun menggulung seluruh perubahan.
 - Username dan email unik global, sehingga login tetap satu langkah tanpa pemilih tenant.
-- Tenant hanya melihat dan mengubah datanya sendiri, termasuk tagihan dan bukti pembayaran.
+- Tenant hanya melihat dan mengubah datanya sendiri, termasuk tagihan dan riwayat pembayaran.
 - Tenant lama tetap aktif dan grandfathered: tanpa countdown trial dan tanpa tagihan otomatis.
 - Invoice pertama dibuat otomatis setelah trial berakhir, paling banyak satu invoice per periode.
-- Owner dapat mengunggah bukti transfer; nominal tagihan diambil backend dari paket, bukan dari form.
-- Super Admin dapat menyetujui atau menolak bukti; approval ganda ditolak dan seluruh tindakan diaudit.
-- Pembayaran subscription yang disetujui mengaktifkan langganan untuk periode pada invoice, bukan periode baru gratis.
+- Owner/admin tenant dapat memulai pembayaran Midtrans; nominal charge diambil backend dari invoice, bukan dari form.
+- Webhook terverifikasi dan rekonsiliasi Status API mengubah status payment/invoice secara idempoten; signature salah dan nominal tidak cocok ditolak; seluruh konfirmasi diaudit tanpa akun login.
+- Pembayaran yang dikonfirmasi mengaktifkan langganan untuk periode pada invoice, bukan periode baru gratis.
 - MRR hanya menghitung subscription `active`; pendapatan hanya menghitung pembayaran subscription `paid`.
 - Area `/platform` hanya dapat diakses akun yang terdaftar sebagai Super Admin, bukan role owner.
 
@@ -333,14 +333,16 @@ Keputusan yang sudah dikonfirmasi pemilik:
 - Registrasi berhasil langsung login sebagai owner dan mengarahkan ke `dashboard`.
 - Nama usaha, jenis usaha, nama owner, username, email, telepon, dan password divalidasi server-side.
 
-### 7.2 Paket, invoice, dan billing manual (Phase 2)
+### 7.2 Paket, invoice, dan billing Midtrans (Phase 2 dan Phase 3)
 
 - Katalog paket platform-wide dikelola Super Admin; harga per periode disimpan sebagai integer Rupiah.
 - Subscription memiliki status `trial`, `active`, `past_due`, `cancelled`, dan `expired`, serta flag `grandfathered`.
 - Command `subscriptions:generate-invoices` dijalankan harian pada `01:00 Asia/Jakarta` dengan `withoutOverlapping()`. Untuk subscription non-grandfathered yang trial/periode berakhir, command membuat satu invoice untuk periode tersebut dan menandai subscription `past_due`.
 - Invoice menyimpan snapshot nama paket dan nominal, periode, jatuh tempo, status `unpaid`/`pending_verification`/`paid`/`rejected`, serta catatan penolakan. Unique constraint `(subscription_id, period_start)` mencegah invoice ganda walaupun scheduler dijalankan dua kali.
-- Tenant mengirim bukti transfer melalui `/subscription`; hanya owner/admin tenant yang boleh mengunggah, dan nominal selalu diambil dari database.
-- Super Admin memverifikasi di `/platform/invoices`; bukti ditandai `paid` atau `rejected` dengan alasan, audit platform `tenant_id = null`, dan pencegahan approval ganda.
+- Pemilik menyetujui penggantian alur transfer manual dengan Midtrans. Hanya owner/admin tenant yang boleh memulai pembayaran di `/subscription`; nominal selalu diambil dari database.
+- Webhook Midtrans diverifikasi dengan signature dan nominal invoice. `settlement` mengaktifkan langganan untuk periode invoice; `expire`/`cancel`/`deny` mengubah invoice menjadi `rejected` dan tenant dapat mencoba lagi.
+- Super Admin di `/platform/invoices` hanya melihat riwayat dan status gateway; tidak lagi menyetujui atau menolak pembayaran secara manual.
+- `subscriptions:reconcile-midtrans` berjalan tiap jam dengan `withoutOverlapping()` sebagai jalur konfirmasi utama sebelum ada URL publik untuk webhook.
 - Pembayaran subscription disimpan di `subscription_payments`, terpisah dari tabel `payments` POS, dan tidak memengaruhi omzet/laporan penjualan.
 
 ### 7.3 Dashboard platform (Phase 2)
@@ -349,7 +351,7 @@ Keputusan yang sudah dikonfirmasi pemilik:
 - Halaman paket, tenant, dan invoice tersedia hanya untuk Super Admin.
 - Status tenant dapat diubah; tenant `suspended`/`inactive` tetap dapat mengakses pengaturan akun dan halaman langganan, tetapi tidak memakai area POS atau mengubah data bisnis.
 
-Belum termasuk fase ini: payment gateway otomatis, prorata, upgrade/downgrade paket di tengah periode, denda, dan notifikasi email tagihan.
+Belum termasuk: auto-debit kartu/recurring penuh, prorata, upgrade/downgrade paket di tengah periode, denda, dan notifikasi email tagihan.
 
 ## 8. Asumsi yang perlu dikonfirmasi
 

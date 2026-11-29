@@ -6,20 +6,18 @@ use App\Models\AuditLog;
 use App\Models\Subscription;
 use App\Models\SubscriptionInvoice;
 use App\Models\SubscriptionPayment;
+use App\Models\Tenant;
 use App\Support\TenantContext;
-use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
-use RuntimeException;
 use Throwable;
 
 /**
- * Aturan tagihan langganan: invoice per periode, bukti bayar dari tenant,
- * dan verifikasi eksplisit oleh Super Admin. Tidak ada uang yang dianggap
- * diterima sebelum verifikasi.
+ * Aturan tagihan langganan: invoice per periode, pembayaran via gateway, dan
+ * konfirmasi dari webhook/rekonsiliasi. Uang tidak pernah dianggap diterima
+ * hanya karena browser mengirim status lunas.
  */
 final class SubscriptionBillingService
 {
@@ -142,84 +140,141 @@ final class SubscriptionBillingService
     }
 
     /**
-     * Tenant mengirim bukti transfer. Nominal tidak diterima dari browser.
+     * Buat sesi pembayaran gateway. Nominal tidak pernah diterima dari browser.
+     *
+     * @return array{order_id: string, redirect_url: string}
      */
-    public function submitProof(
+    public function initiateGatewayPayment(
         SubscriptionInvoice $invoice,
-        UploadedFile $proof,
-        ?string $note,
-    ): SubscriptionPayment {
+        MidtransGateway $gateway,
+    ): array {
         $tenantId = $this->context->requireId();
-        $proofPath = Storage::disk('public')->putFile('subscription-proofs', $proof, 'public');
 
-        if ($proofPath === false) {
-            throw new RuntimeException('Gagal menyimpan bukti pembayaran.');
-        }
+        return DB::transaction(function () use ($invoice, $gateway, $tenantId): array {
+            $locked = SubscriptionInvoice::query()
+                ->whereKey($invoice->id)
+                ->lockForUpdate()
+                ->firstOrFail();
 
-        try {
-            return DB::transaction(function () use ($invoice, $proofPath, $note, $tenantId): SubscriptionPayment {
-                $locked = SubscriptionInvoice::query()
-                    ->whereKey($invoice->id)
-                    ->lockForUpdate()
-                    ->firstOrFail();
-
-                if (! in_array($locked->status, [
-                    SubscriptionInvoice::STATUS_UNPAID,
-                    SubscriptionInvoice::STATUS_REJECTED,
-                ], true)) {
-                    throw ValidationException::withMessages([
-                        'proof' => 'Tagihan ini tidak menerima bukti pembayaran baru.',
-                    ]);
-                }
-
-                $hasPending = SubscriptionPayment::query()
-                    ->where('invoice_id', $locked->id)
-                    ->where('status', SubscriptionPayment::STATUS_PENDING)
-                    ->exists();
-
-                if ($hasPending) {
-                    throw ValidationException::withMessages([
-                        'proof' => 'Bukti pembayaran sebelumnya masih menunggu verifikasi.',
-                    ]);
-                }
-
-                $payment = SubscriptionPayment::query()->create([
-                    'invoice_id' => $locked->id,
-                    'payment_number' => $this->paymentNumber($tenantId),
-                    'amount' => $locked->amount,
-                    'payment_method' => 'TRANSFER',
-                    'proof_path' => $proofPath,
-                    'note' => $note,
-                    'status' => SubscriptionPayment::STATUS_PENDING,
-                    'submitted_at' => now(),
+            if (! in_array($locked->status, [
+                SubscriptionInvoice::STATUS_UNPAID,
+                SubscriptionInvoice::STATUS_REJECTED,
+            ], true)) {
+                throw ValidationException::withMessages([
+                    'invoice' => 'Tagihan ini tidak menerima pembayaran baru.',
                 ]);
+            }
 
-                $locked->update([
-                    'status' => SubscriptionInvoice::STATUS_PENDING_VERIFICATION,
-                    'rejection_note' => null,
+            $hasPending = SubscriptionPayment::query()
+                ->where('invoice_id', $locked->id)
+                ->where('status', SubscriptionPayment::STATUS_PENDING)
+                ->exists();
+
+            if ($hasPending) {
+                throw ValidationException::withMessages([
+                    'invoice' => 'Masih ada pembayaran yang menunggu konfirmasi.',
                 ]);
+            }
 
-                AuditLog::record('subscription.proof_submitted', 'subscription_payment', $payment->id, [
-                    'invoice_number' => $locked->invoice_number,
-                    'amount' => $payment->amount,
-                ]);
+            $orderId = $locked->invoice_number.'-'.strtoupper(Str::random(6));
+            $charge = $gateway->createCharge(
+                $orderId,
+                $locked->amount,
+                $locked->plan_name,
+                Tenant::findOrFail($tenantId)->name,
+            );
 
-                return $payment;
-            });
-        } catch (Throwable $exception) {
-            Storage::disk('public')->delete($proofPath);
+            $payment = SubscriptionPayment::query()->create([
+                'invoice_id' => $locked->id,
+                'payment_number' => $this->paymentNumber($tenantId),
+                'amount' => $locked->amount,
+                'payment_method' => SubscriptionPayment::METHOD_MIDTRANS,
+                'gateway' => $gateway->name(),
+                'gateway_order_id' => $orderId,
+                'gateway_status' => 'pending',
+                'gateway_redirect_url' => $charge['redirect_url'],
+                'status' => SubscriptionPayment::STATUS_PENDING,
+                'submitted_at' => now(),
+            ]);
 
-            throw $exception;
-        }
+            $locked->update([
+                'status' => SubscriptionInvoice::STATUS_PENDING_VERIFICATION,
+                'rejection_note' => null,
+            ]);
+
+            AuditLog::record('subscription.payment_initiated', 'subscription_payment', $payment->id, [
+                'invoice_number' => $locked->invoice_number,
+                'amount' => $payment->amount,
+                'gateway' => $gateway->name(),
+            ]);
+
+            return [
+                'order_id' => $orderId,
+                'redirect_url' => $charge['redirect_url'],
+            ];
+        });
     }
 
     /**
-     * Verifikasi pembayaran oleh Super Admin. Berjalan tanpa konteks tenant
-     * dan mengunci baris invoice untuk mencegah approval ganda.
+     * Terapkan status yang sudah diverifikasi gateway, baik dari webhook maupun
+     * dari job rekonsiliasi. Status terminal tidak boleh berubah lagi.
      */
-    public function approvePayment(SubscriptionInvoice $invoice): SubscriptionPayment
-    {
-        return DB::transaction(function () use ($invoice): SubscriptionPayment {
+    public function applyGatewayStatus(
+        SubscriptionPayment $payment,
+        string $gatewayStatus,
+        bool $success,
+        bool $failure,
+        ?string $reference,
+        ?string $message,
+    ): SubscriptionPayment {
+        if (in_array($payment->status, [SubscriptionPayment::STATUS_PAID, SubscriptionPayment::STATUS_REJECTED], true)) {
+            return $payment;
+        }
+
+        $fresh = SubscriptionPayment::withoutGlobalScope('tenant')
+            ->whereKey($payment->id)
+            ->lockForUpdate()
+            ->firstOrFail();
+
+        if (in_array($fresh->status, [SubscriptionPayment::STATUS_PAID, SubscriptionPayment::STATUS_REJECTED], true)) {
+            return $fresh;
+        }
+
+        $invoice = SubscriptionInvoice::withoutGlobalScope('tenant')->findOrFail($fresh->invoice_id);
+        $gatewayData = [
+            'gateway_status' => $gatewayStatus,
+            'gateway_reference' => $reference,
+            'system_actor' => true,
+        ];
+
+        if ($success) {
+            $gatewayData['paid_at'] = now();
+
+            return $this->approvePayment($invoice, (int) $fresh->id, $gatewayData);
+        }
+
+        if ($failure) {
+            return $this->rejectPayment($invoice, $message ?? 'Pembayaran gagal.', (int) $fresh->id, $gatewayData);
+        }
+
+        $fresh->update(['gateway_status' => $gatewayStatus]);
+
+        return $fresh;
+    }
+
+    /**
+     * Konfirmasi pembayaran. Dipakai oleh gateway maupun oleh prosedur
+     * pemulihan Super Admin. Invoice dikunci untuk mencegah konfirmasi ganda.
+     *
+     * @param  array<string, mixed>  $gatewayData
+     */
+    public function approvePayment(
+        SubscriptionInvoice $invoice,
+        ?int $paymentId = null,
+        array $gatewayData = [],
+    ): SubscriptionPayment {
+        return DB::transaction(function () use ($invoice, $paymentId, $gatewayData): SubscriptionPayment {
+            $systemActor = (bool) ($gatewayData['system_actor'] ?? false);
             $locked = SubscriptionInvoice::withoutGlobalScope('tenant')
                 ->whereKey($invoice->id)
                 ->lockForUpdate()
@@ -231,16 +286,23 @@ final class SubscriptionBillingService
                 ]);
             }
 
-            $payment = SubscriptionPayment::withoutGlobalScope('tenant')
+            $paymentQuery = SubscriptionPayment::withoutGlobalScope('tenant')
                 ->where('invoice_id', $locked->id)
-                ->where('status', SubscriptionPayment::STATUS_PENDING)
-                ->latest('id')
-                ->firstOrFail();
+                ->where('status', SubscriptionPayment::STATUS_PENDING);
+
+            if ($paymentId !== null) {
+                $paymentQuery->whereKey($paymentId);
+            }
+
+            $payment = $paymentQuery->latest('id')->firstOrFail();
 
             $payment->update([
                 'status' => SubscriptionPayment::STATUS_PAID,
                 'verified_at' => now(),
-                'verified_by' => auth()->id(),
+                'verified_by' => $systemActor ? null : auth()->id(),
+                'paid_at' => $gatewayData['paid_at'] ?? now(),
+                'gateway_status' => $gatewayData['gateway_status'] ?? $payment->gateway_status,
+                'gateway_reference' => $gatewayData['gateway_reference'] ?? $payment->gateway_reference,
             ]);
 
             $subscription = Subscription::withoutGlobalScope('tenant')
@@ -258,19 +320,30 @@ final class SubscriptionBillingService
 
             $locked->update(['status' => SubscriptionInvoice::STATUS_PAID]);
 
-            AuditLog::recordPlatform('platform.subscription_payment_approved', 'subscription_payment', $payment->id, [
+            $this->recordPaymentAudit('platform.subscription_payment_approved', $payment, [
                 'tenant_id' => $locked->tenant_id,
                 'invoice_number' => $locked->invoice_number,
                 'amount' => $payment->amount,
-            ]);
+                'gateway' => $payment->gateway,
+            ], $systemActor);
 
             return $payment;
         });
     }
 
-    public function rejectPayment(SubscriptionInvoice $invoice, string $reason): SubscriptionPayment
-    {
-        return DB::transaction(function () use ($invoice, $reason): SubscriptionPayment {
+    /**
+     * Tolak pembayaran yang Gagal dikonfirmasi gateway. Alasan tetap disimpan.
+     *
+     * @param  array<string, mixed>  $gatewayData
+     */
+    public function rejectPayment(
+        SubscriptionInvoice $invoice,
+        string $reason,
+        ?int $paymentId = null,
+        array $gatewayData = [],
+    ): SubscriptionPayment {
+        return DB::transaction(function () use ($invoice, $reason, $paymentId, $gatewayData): SubscriptionPayment {
+            $systemActor = (bool) ($gatewayData['system_actor'] ?? false);
             $locked = SubscriptionInvoice::withoutGlobalScope('tenant')
                 ->whereKey($invoice->id)
                 ->lockForUpdate()
@@ -282,17 +355,23 @@ final class SubscriptionBillingService
                 ]);
             }
 
-            $payment = SubscriptionPayment::withoutGlobalScope('tenant')
+            $paymentQuery = SubscriptionPayment::withoutGlobalScope('tenant')
                 ->where('invoice_id', $locked->id)
-                ->where('status', SubscriptionPayment::STATUS_PENDING)
-                ->latest('id')
-                ->firstOrFail();
+                ->where('status', SubscriptionPayment::STATUS_PENDING);
+
+            if ($paymentId !== null) {
+                $paymentQuery->whereKey($paymentId);
+            }
+
+            $payment = $paymentQuery->latest('id')->firstOrFail();
 
             $payment->update([
                 'status' => SubscriptionPayment::STATUS_REJECTED,
                 'rejection_reason' => $reason,
                 'verified_at' => now(),
-                'verified_by' => auth()->id(),
+                'verified_by' => $systemActor ? null : auth()->id(),
+                'gateway_status' => $gatewayData['gateway_status'] ?? $payment->gateway_status,
+                'gateway_reference' => $gatewayData['gateway_reference'] ?? $payment->gateway_reference,
             ]);
 
             $locked->update([
@@ -300,13 +379,37 @@ final class SubscriptionBillingService
                 'rejection_note' => $reason,
             ]);
 
-            AuditLog::recordPlatform('platform.subscription_payment_rejected', 'subscription_payment', $payment->id, [
+            $this->recordPaymentAudit('platform.subscription_payment_rejected', $payment, [
                 'tenant_id' => $locked->tenant_id,
                 'invoice_number' => $locked->invoice_number,
-            ]);
+                'gateway' => $payment->gateway,
+            ], $systemActor);
 
             return $payment;
         });
+    }
+
+    /**
+     * Webhook gateway berjalan tanpa pengguna login; Super Admin memakai
+     * recordPlatform(). Keduanya menulis audit dengan tenant_id = null.
+     *
+     * @param  array<string, mixed>  $metadata
+     */
+    private function recordPaymentAudit(
+        string $action,
+        SubscriptionPayment $payment,
+        array $metadata,
+        bool $systemActor = false,
+    ): void {
+        $canUsePlatformActor = auth()->check() && $this->context->id() === null;
+
+        if ($canUsePlatformActor && ! $systemActor) {
+            AuditLog::recordPlatform($action, 'subscription_payment', $payment->id, $metadata);
+
+            return;
+        }
+
+        AuditLog::recordSystem($action, 'subscription_payment', $payment->id, $metadata);
     }
 
     private function invoiceNumber(int $tenantId): string

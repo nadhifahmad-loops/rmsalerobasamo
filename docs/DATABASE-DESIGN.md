@@ -307,17 +307,20 @@ Terpisah dari tabel `payments` POS; tidak menyimpan `order_id`:
 - `invoice_id` FK subscription_invoices (`RESTRICT`)
 - `payment_number` unique
 - `amount` BIGINT UNSIGNED — selalu diisi backend dari `subscription_invoices.amount`
-- `payment_method` (default `TRANSFER`)
-- `proof_path` — path relatif bukti transfer pada disk `public`
+- `payment_method` (default `TRANSFER`; pembayaran Midtrans memakai `MIDTRANS`)
+- `gateway` nullable (`midtrans`), `gateway_order_id` unique nullable — ID pesanan yang dikirim ke gateway
+- `gateway_reference` unique nullable — ID transaksi gateway setelah dikonfirmasi
+- `gateway_status` nullable, `gateway_redirect_url` nullable
+- `proof_path` nullable — hanya untuk bukti manual lama yang masih tersimpan sebagai histori
 - `note` nullable
 - `status` (`pending`, `paid`, `rejected`; default `pending`)
-- `submitted_at`, `verified_at` nullable
-- `verified_by` nullable FK users (`NULL ON DELETE`)
+- `submitted_at`, `verified_at`, `paid_at` nullable
+- `verified_by` nullable FK users (`NULL ON DELETE`; null untuk konfirmasi otomatis)
 - `rejection_reason` nullable
 - `created_at`, `updated_at`
-- Index: `(tenant_id, status)`, `(invoice_id, status)`
+- Index: `(tenant_id, status)`, `(invoice_id, status)`, `(gateway, status)`, `paid_at`; unique `gateway_order_id` dan `gateway_reference`
 
-Bukti dibatasi oleh `SubscriptionProofRequest` (JPG/PNG/WebP, maksimal 5 MB) dan disimpan dengan nama unik. Pembayaran yang ditolak tetap dipertahankan sebagai histori; pengiriman ulang membuat baris baru.
+`gateway_order_id` unik per percobaan. Unique `gateway_reference` dan status terminal mencegah webhook berulang membuat payment ganda. Pembayaran yang gagal tetap dipertahankan sebagai histori; pembayaran ulang membuat baris baru dengan `gateway_order_id` berbeda.
 
 ### audit_logs
 

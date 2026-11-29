@@ -10,7 +10,7 @@ Prosedur ini dipakai untuk staging dan produksi. **Staging lebih dulu.** Jalanka
 - Akses SSH ke server staging/produksi dan path root aplikasi.
 - Konfigurasi scheduler (cron) dan `storage:link`.
 
-> `GD` tidak tersedia di environment pengembangan saat test ditulis, sehingga test bukti transfer memakai PNG 1×1 dari konten. Produksi tetap disarankan memasang `gd`/`imagick` untuk handled upload produk.
+> `GD` tidak tersedia di environment pengembangan. Upload gambar produk dan histori bukti manual lama tetap memerlukan `gd`/`imagick` di produksi; alur pembayaran Midtrans yang baru tidak menerima upload.
 
 ## 2. Konfigurasi `.env`
 
@@ -42,9 +42,15 @@ FILESYSTEM_DISK=public
 MAIL_MAILER=log
 
 POS_SEED_USERS=false
+
+# Midtrans: mulai dari sandbox. Server key hanya disimpan di environment.
+MIDTRANS_SERVER_KEY=
+MIDTRANS_IS_PRODUCTION=false
 ```
 
-`FILESYSTEM_DISK=public` tidak wajib untuk billing karena kode memakai `Storage::disk('public')` secara eksplisit, namun direktori `storage/app/public` harus dapat ditulis oleh user web server.
+`FILESYSTEM_DISK=public` tidak wajib untuk billing karena kode memakai `Storage::disk('public')` secara eksplisit, namun direktori `storage/app/public` tetap harus dapat ditulis untuk upload gambar produk dan histori bukti lama.
+
+Jangan mengisi `MIDTRANS_SERVER_KEY` di repository. Setelah `config:cache`, perubahan nilai `.env` tidak berlaku sampai `php artisan config:clear` dijalankan.
 
 Sebelum deploy pertama, jalankan `php artisan key:generate`. Untuk produksi, nyatakan HTTPS dan sesi aman di web server.
 
@@ -94,6 +100,15 @@ php artisan subscriptions:generate-invoices --no-interaction
 
 Perintah invoice bersifat idempoten: menjalankannya dua kali tidak membuat invoice duplikat untuk periode yang sama.
 
+Rekonsiliasi Midtrans juga dipasang harian-tiap-jam dengan `withoutOverlapping()`. Verifikasi:
+
+```bash
+php artisan schedule:list
+php artisan subscriptions:reconcile-midtrans --no-interaction
+```
+
+Job ini menarik status transaksi yang masih `pending` melalui Status API. Dengan ini staging lokal tanpa URL publik tetap dapat mengonfirmasi pembayaran.
+
 ## 5. Bootstrap Super Admin
 
 Akun platform **tidak boleh** memiliki `tenant_id` dan tidak dibuat oleh `user:create` (perintah itu selalu memilih tenant). Setelah migrasi, buat akun dan daftarkan ke `platform_admins`:
@@ -128,7 +143,16 @@ Ganti username/email/password sebelum dipakai. Jangan menyimpan kredensial ini d
 
 Setelah login ke `/platform`, buat minimal satu paket aktif di `/platform/plans`. Registrasi publik memerlukan paket aktif; tanpa paket, `/register` tidak dapat menyelesaikan trial.
 
-## 6. Smoke staging
+## 6. Webhook Midtrans
+
+Endpoint callback adalah `POST /billing/midtrans/notify`. Endpoint ini tidak memakai session dan dikecualikan dari CSRF; keamanannya bergantung pada signature `sha512(order_id + status_code + gross_amount + server_key)` yang diverifikasi dengan `hash_equals()` serta perbandingan nominal terhadap invoice.
+
+- Di dashboard Midtrans, isi **Notification URL** dengan `https://domain-aplikasi/billing/midtrans/notify`.
+- Gunakan URL sandbox untuk staging dan URL produksi setelah `MIDTRANS_IS_PRODUCTION=true`.
+- Pastikan webhook dapat dijangkau publik. Jika belum, jalur rekonsiliasi di §4 tetap mengonfirmasi pembayaran.
+- Verifikasi dengan mengirim notifikasi uji dari dashboard Midtrans. Respons `200` berisi `{"status":"ok"}`; signature salah mendapat `403`, nominal tidak cocok mendapat `422`.
+
+## 7. Smoke staging
 
 Jalankan pemeriksaan berikut setelah deploy:
 
@@ -144,13 +168,13 @@ Alur manual di browser staging:
 1. Buka `/register`, daftarkan tenant uji, pastikan owner langsung masuk ke `/dashboard` dan trial 1 bulan tercatat di `/subscription`.
 2. Pastikan tenant baru tidak melihat data tenant legacy.
 3. Pada tenant legacy, buka order/membayar seperti biasa; struk tetap dapat dicetak ulang.
-4. Setelah trial habis (atau dengan data uji yang sesuai), jalankan scheduler, lalu unggah bukti transfer di `/subscription`.
-5. Login sebagai Super Admin, buka `/platform`, verifikasi invoice. Pastikan periode aktif memakai rentang invoice tanpa periode gratis baru, dan audit tercatat dengan `tenant_id = null`.
+4. Setelah trial habis (atau dengan data uji yang sesuai), jalankan scheduler, lalu tekan "Bayar via Midtrans" di `/subscription` dan selesaikan pembayaran sandbox.
+5. Printer/redirect selesai, jalankan `php artisan subscriptions:reconcile-midtrans` bila webhook belum aktif. Pastikan invoice lunas, subscription aktif memakai rentang invoice tanpa periode gratis baru, dan audit tercatat dengan `tenant_id = null` serta `user_id = null`.
 6. Coba akses `/platform` dengan akun tenant: harus 403.
 7. Coba akun tenant `suspended`: tetap boleh membuka `/subscription` untuk membayar, tetapi 403 pada area POS.
 8. Uji tampilkan halaman pada desktop dan mobile.
 
-## 7. Rollback
+## 8. Rollback
 
 Rollback hanya bila diperlukan dan dengan backup terbaru:
 
@@ -160,7 +184,7 @@ php artisan migrate:rollback --step=1 --force --no-interaction
 
 Untuk rollback terarah pada migration tertentu, gunakan `--path=` dan, bila perlu, `--batch=` sesuai `migrate:status`. Hindari rollback massal yang menurunkan `tenant_id` menjadi nullable atau menghapus tabel berisi histori transaksi tanpa prosedur backup/restore.
 
-## 8. Deploy produksi
+## 9. Deploy produksi
 
 Lakukan setelah staging smoke lolos:
 
@@ -170,7 +194,7 @@ Lakukan setelah staging smoke lolos:
 4. Jalankan smoke yang sama, ditambah pemeriksaan log aplikasi dan scheduler beberapa hari berturut-turut.
 5. Pantau invoice pertama yang dibuat otomatis setelah trial tenant baru berakhir.
 
-## 9. Referensi
+## 10. Referensi
 
 - `docs/DATABASE-DESIGN.md` untuk constraint, index, dan relasi.
 - `docs/TESTING-CHECKLIST.md` §20–§21 untuk hasil verifikasi Phase 2 dan smoke MySQL.

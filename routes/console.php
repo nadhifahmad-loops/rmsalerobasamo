@@ -12,3 +12,8 @@ Schedule::command('subscriptions:generate-invoices')
     ->dailyAt('01:00')
     ->timezone('Asia/Jakarta')
     ->withoutOverlapping();
+
+// Jalur konfirmasi utama saat staging belum punya URL publik untuk webhook.
+Schedule::command('subscriptions:reconcile-midtrans')
+    ->hourly()
+    ->withoutOverlapping();

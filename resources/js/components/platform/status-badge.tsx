@@ -6,10 +6,10 @@ const STATUS_LABEL: Record<string, string> = {
     past_due: 'Menunggu bayar',
     cancelled: 'Dibatalkan',
     unpaid: 'Belum dibayar',
-    pending_verification: 'Menunggu verifikasi',
+    pending_verification: 'Menunggu pembayaran',
     paid: 'Lunas',
     rejected: 'Ditolak',
-    pending: 'Menunggu verifikasi',
+    pending: 'Menunggu konfirmasi',
     suspended: 'Ditangguhkan',
     inactive: 'Nonaktif',
 };

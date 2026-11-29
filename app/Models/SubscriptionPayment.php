@@ -18,6 +18,10 @@ class SubscriptionPayment extends Model
 
     public const STATUS_REJECTED = 'rejected';
 
+    public const GATEWAY_MIDTRANS = 'midtrans';
+
+    public const METHOD_MIDTRANS = 'MIDTRANS';
+
     /**
      * @var list<string>
      */
@@ -26,11 +30,17 @@ class SubscriptionPayment extends Model
         'payment_number',
         'amount',
         'payment_method',
+        'gateway',
+        'gateway_order_id',
+        'gateway_reference',
+        'gateway_status',
+        'gateway_redirect_url',
         'proof_path',
         'note',
         'status',
         'submitted_at',
         'verified_at',
+        'paid_at',
         'verified_by',
         'rejection_reason',
     ];
@@ -49,6 +59,7 @@ class SubscriptionPayment extends Model
             'amount' => 'integer',
             'submitted_at' => 'datetime',
             'verified_at' => 'datetime',
+            'paid_at' => 'datetime',
         ];
     }
 
@@ -60,8 +71,12 @@ class SubscriptionPayment extends Model
         return $this->belongsTo(SubscriptionInvoice::class);
     }
 
-    public function getProofUrlAttribute(): string
+    public function getProofUrlAttribute(): ?string
     {
+        if ($this->proof_path === null || $this->proof_path === '') {
+            return null;
+        }
+
         return Storage::disk('public')->url($this->proof_path);
     }
 }

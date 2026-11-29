@@ -30,6 +30,11 @@ return Application::configure(basePath: dirname(__DIR__))
             AddLinkHeadersForPreloadedAssets::class,
         ]);
 
+        // Midtrans memanggil endpoint ini tanpa cookie session.
+        $middleware->validateCsrfTokens(except: [
+            'billing/midtrans/notify',
+        ]);
+
         $middleware->alias([
             'tenant' => ResolveTenant::class,
             'tenant.active' => EnsureActiveTenant::class,

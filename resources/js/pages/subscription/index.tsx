@@ -2,13 +2,14 @@ import { Pagination } from '@/components/catalog/pagination';
 import { FlashMessage } from '@/components/flash-message';
 import { formatDate } from '@/components/platform/format-date';
 import { StatusBadge } from '@/components/platform/status-badge';
-import { ProofUploadForm } from '@/components/subscription/proof-upload-form';
+import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import AppLayout from '@/layouts/app-layout';
 import { formatRupiah } from '@/lib/format';
 import type { SharedData } from '@/types';
 import type { PlatformInvoicePage, Subscription } from '@/types/platform';
-import { Head, usePage } from '@inertiajs/react';
+import { Head, router, usePage } from '@inertiajs/react';
+import { useState } from 'react';
 
 interface Props {
     subscription: Subscription;
@@ -18,6 +19,12 @@ interface Props {
 export default function SubscriptionIndex({ subscription, invoices }: Props) {
     const { props } = usePage<SharedData>();
     const canManage = Boolean(props.auth.user?.permissions['manage-subscription']);
+    const [processingInvoice, setProcessingInvoice] = useState<number | null>(null);
+
+    const pay = (invoiceId: number) => {
+        setProcessingInvoice(invoiceId);
+        router.post(route('subscription.invoices.pay', invoiceId), {}, { preserveScroll: true });
+    };
 
     return (
         <AppLayout breadcrumbs={[{ title: 'Langganan', href: route('subscription.index') }]}>
@@ -59,36 +66,71 @@ export default function SubscriptionIndex({ subscription, invoices }: Props) {
                     {invoices.data.length === 0 ? (
                         <p className="text-muted-foreground rounded-md border p-6 text-sm">Belum ada tagihan.</p>
                     ) : (
-                        invoices.data.map((invoice) => (
-                            <Card key={invoice.id}>
-                                <CardContent className="pt-6">
-                                    <div className="flex flex-wrap items-start justify-between gap-3">
-                                        <div>
-                                            <p className="font-medium">{invoice.invoice_number}</p>
-                                            <p className="text-muted-foreground text-sm">
-                                                {invoice.plan_name} · {formatDate(invoice.period_start)} – {formatDate(invoice.period_end)}
-                                            </p>
+                        invoices.data.map((invoice) => {
+                            const pending = invoice.payments?.find((payment) => payment.status === 'pending');
+                            const canPay = canManage && ['unpaid', 'rejected'].includes(invoice.status);
+
+                            return (
+                                <Card key={invoice.id}>
+                                    <CardContent className="pt-6">
+                                        <div className="flex flex-wrap items-start justify-between gap-3">
+                                            <div>
+                                                <p className="font-medium">{invoice.invoice_number}</p>
+                                                <p className="text-muted-foreground text-sm">
+                                                    {invoice.plan_name} · {formatDate(invoice.period_start)} – {formatDate(invoice.period_end)}
+                                                </p>
+                                            </div>
+                                            <div className="text-right">
+                                                <p className="font-medium">{formatRupiah(invoice.amount)}</p>
+                                                <StatusBadge status={invoice.status} />
+                                            </div>
                                         </div>
-                                        <div className="text-right">
-                                            <p className="font-medium">{formatRupiah(invoice.amount)}</p>
-                                            <StatusBadge status={invoice.status} />
-                                        </div>
-                                    </div>
-                                    {invoice.rejection_note && <p className="mt-3 text-sm">Catatan verifikasi: {invoice.rejection_note}</p>}
-                                    {invoice.payments?.map((payment) => (
-                                        <div key={payment.id} className="mt-3 text-sm">
-                                            <a href={payment.proof_url} target="_blank" rel="noreferrer" className="underline">
-                                                Lihat bukti {payment.payment_number}
+
+                                        {invoice.rejection_note && <p className="mt-3 text-sm">Catatan pembayaran: {invoice.rejection_note}</p>}
+
+                                        {invoice.payments?.map((payment) => (
+                                            <div key={payment.id} className="mt-3 space-y-1 border-t pt-3 text-sm">
+                                                <p className="font-medium">
+                                                    {payment.payment_number} · {payment.gateway === 'midtrans' ? 'Midtrans' : payment.payment_method}
+                                                </p>
+                                                <p className="text-muted-foreground">
+                                                    Status gateway: {payment.gateway_status ?? '—'} · {formatRupiah(payment.amount)}
+                                                </p>
+                                                {payment.paid_at && <p className="text-muted-foreground">Dibayar: {formatDate(payment.paid_at)}</p>}
+                                                {payment.rejection_reason && <p>Alasan: {payment.rejection_reason}</p>}
+                                                {payment.proof_url && (
+                                                    <a href={payment.proof_url} target="_blank" rel="noreferrer" className="underline">
+                                                        Lihat bukti lama
+                                                    </a>
+                                                )}
+                                            </div>
+                                        ))}
+
+                                        {invoice.status === 'pending_verification' && pending?.gateway_redirect_url && (
+                                            <a
+                                                href={pending.gateway_redirect_url}
+                                                target="_blank"
+                                                rel="noreferrer"
+                                                className="mt-4 inline-block text-sm underline"
+                                            >
+                                                Lanjutkan pembayaran
                                             </a>
-                                            {payment.rejection_reason && (
-                                                <p className="text-muted-foreground">Alasan penolakan: {payment.rejection_reason}</p>
-                                            )}
-                                        </div>
-                                    ))}
-                                    {canManage && ['unpaid', 'rejected'].includes(invoice.status) && <ProofUploadForm invoice={invoice} />}
-                                </CardContent>
-                            </Card>
-                        ))
+                                        )}
+
+                                        {canPay && (
+                                            <Button
+                                                type="button"
+                                                className="mt-4"
+                                                onClick={() => pay(invoice.id)}
+                                                disabled={processingInvoice === invoice.id}
+                                            >
+                                                {processingInvoice === invoice.id ? 'Membuka pembayaran…' : 'Bayar via Midtrans'}
+                                            </Button>
+                                        )}
+                                    </CardContent>
+                                </Card>
+                            );
+                        })
                     )}
                     <Pagination links={invoices.links} />
                 </section>

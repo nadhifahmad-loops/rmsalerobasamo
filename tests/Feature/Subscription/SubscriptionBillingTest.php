@@ -1,5 +1,6 @@
 <?php
 
+use App\Models\AuditLog;
 use App\Models\PlatformAdmin;
 use App\Models\Subscription;
 use App\Models\SubscriptionInvoice;
@@ -10,24 +11,19 @@ use App\Models\User;
 use App\Services\SubscriptionBillingService;
 use App\Support\TenantContext;
 use Carbon\CarbonInterface;
-use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Tests\Concerns\WithTenantContext;
 
 uses(WithTenantContext::class);
 
-/** PNG 1x1 dari konten agar test tidak bergantung pada ekstensi GD. */
-function proofUploadForTest(string $name = 'bukti.png'): UploadedFile
-{
-    return UploadedFile::fake()->createWithContent(
-        $name,
-        base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', true),
-    );
-}
+beforeEach(function () {
+    config()->set('services.midtrans.server_key', 'test-server-key');
+    config()->set('services.midtrans.is_production', false);
+});
 
 /**
  * @return array{user: User, subscription: Subscription, invoice: SubscriptionInvoice}
@@ -82,8 +78,51 @@ function platformAdminForTest(): User
     return $user;
 }
 
-it('mengisolasi tagihan antar tenant dan menolak bukti lintas tenant', function () {
-    Storage::fake('public');
+function fakeMidtransChargeForTest(string $redirectUrl = 'https://sandbox.midtrans.com/pay/mock'): void
+{
+    Http::fake([
+        '*/v1/transactions' => Http::response([
+            'token' => 'mock-token',
+            'redirect_url' => $redirectUrl,
+        ], 201),
+    ]);
+}
+
+/**
+ * @param  array<string, mixed>  $overrides
+ */
+function midtransPayloadForTest(
+    string $orderId,
+    int $amount,
+    string $transactionStatus = 'settlement',
+    array $overrides = [],
+    bool $validSignature = true,
+): array {
+    $payload = array_merge([
+        'order_id' => $orderId,
+        'status_code' => '00',
+        'gross_amount' => (string) $amount,
+        'transaction_status' => $transactionStatus,
+        'transaction_id' => 'midtrans-'.Str::lower(Str::random(10)),
+        'status_message' => 'Transaksi berhasil.',
+        'fraud_status' => 'accept',
+        'signature_key' => '',
+    ], $overrides);
+
+    $payload['signature_key'] = $validSignature
+        ? hash('sha512', $payload['order_id'].$payload['status_code'].$payload['gross_amount'].'test-server-key')
+        : 'tanda-tangan-palsu';
+
+    return $payload;
+}
+
+function notifyMidtransForTest(array $payload)
+{
+    return test()->postJson(route('billing.midtrans.notify'), $payload);
+}
+
+it('mengisolasi tagihan antar tenant dan menolak pembayaran lintas tenant', function () {
+    fakeMidtransChargeForTest();
 
     $legacy = Tenant::query()->where('slug', 'rm-salero-basamo-jati')->firstOrFail();
     $plan = SubscriptionPlan::query()->create([
@@ -105,16 +144,14 @@ it('mengisolasi tagihan antar tenant dan menolak bukti lintas tenant', function 
             ->where('invoices.data.0.id', $foreign['invoice']->id));
 
     $this->actingAs($foreign['user'])
-        ->post(route('subscription.proof.store', $local['invoice']->id), [
-            'proof' => proofUploadForTest(),
-        ])
+        ->post(route('subscription.invoices.pay', $local['invoice']->id))
         ->assertNotFound();
 
     expect(SubscriptionPayment::withoutGlobalScope('tenant')->count())->toBe(0);
 });
 
-it('menolak upload bukti untuk kasir dan memakai nominal dari database untuk owner', function () {
-    Storage::fake('public');
+it('menolak pembayaran untuk kasir dan memakai nominal dari database untuk owner', function () {
+    fakeMidtransChargeForTest();
 
     $legacy = Tenant::query()->where('slug', 'rm-salero-basamo-jati')->firstOrFail();
     $plan = SubscriptionPlan::query()->create([
@@ -126,9 +163,7 @@ it('menolak upload bukti untuk kasir dan memakai nominal dari database untuk own
     $kasir = User::factory()->create();
 
     $this->actingAs($kasir)
-        ->post(route('subscription.proof.store', $fixture['invoice']->id), [
-            'proof' => proofUploadForTest(),
-        ])
+        ->post(route('subscription.invoices.pay', $fixture['invoice']->id))
         ->assertForbidden();
 
     expect(SubscriptionPayment::withoutGlobalScope('tenant')->count())->toBe(0);
@@ -136,24 +171,28 @@ it('menolak upload bukti untuk kasir dan memakai nominal dari database untuk own
     $owner = User::factory()->owner()->create();
 
     $this->actingAs($owner)
-        ->post(route('subscription.proof.store', $fixture['invoice']->id), [
-            'proof' => proofUploadForTest(),
+        ->post(route('subscription.invoices.pay', $fixture['invoice']->id), [
             'amount' => 1,
+            'gross_amount' => 1,
         ])
-        ->assertRedirect(route('subscription.index'));
+        ->assertRedirect('https://sandbox.midtrans.com/pay/mock');
 
     $payment = SubscriptionPayment::withoutGlobalScope('tenant')
         ->where('invoice_id', $fixture['invoice']->id)
         ->firstOrFail();
 
+    Http::assertSent(fn ($request) => data_get($request->data(), 'transaction_details.gross_amount') === 175_000);
+
     expect($payment->amount)->toBe(175_000)
+        ->and($payment->gateway)->toBe(SubscriptionPayment::GATEWAY_MIDTRANS)
+        ->and($payment->gateway_order_id)->toStartWith($fixture['invoice']->invoice_number)
         ->and($payment->status)->toBe(SubscriptionPayment::STATUS_PENDING)
         ->and(SubscriptionInvoice::withoutGlobalScope('tenant')->findOrFail($fixture['invoice']->id)->status)
         ->toBe(SubscriptionInvoice::STATUS_PENDING_VERIFICATION);
 });
 
 it('mengizinkan tenant suspended membayar tetapi tetap menolak area POS', function () {
-    Storage::fake('public');
+    fakeMidtransChargeForTest();
 
     $plan = SubscriptionPlan::query()->create([
         'name' => 'Paket Reguler',
@@ -168,17 +207,17 @@ it('mengizinkan tenant suspended membayar tetapi tetap menolak area POS', functi
         ->assertForbidden();
 
     $this->actingAs($fixture['user'])
-        ->post(route('subscription.proof.store', $fixture['invoice']->id), [
-            'proof' => proofUploadForTest(),
-        ])
-        ->assertRedirect(route('subscription.index'));
+        ->post(route('subscription.invoices.pay', $fixture['invoice']->id))
+        ->assertRedirect('https://sandbox.midtrans.com/pay/mock');
 
     expect(SubscriptionPayment::withoutGlobalScope('tenant')
         ->where('invoice_id', $fixture['invoice']->id)
         ->count())->toBe(1);
 });
 
-it('mencegah approval ganda dan memakai periode invoice tanpa periode baru', function () {
+it('mengaktifkan langganan dari webhook settlement dan menolak replay', function () {
+    fakeMidtransChargeForTest();
+
     $legacy = Tenant::query()->where('slug', 'rm-salero-basamo-jati')->firstOrFail();
     $plan = SubscriptionPlan::query()->create([
         'name' => 'Paket Reguler',
@@ -189,96 +228,142 @@ it('mencegah approval ganda dan memakai periode invoice tanpa periode baru', fun
     $fixture = billingFixtureForTest(
         $legacy,
         $plan,
-        SubscriptionInvoice::STATUS_PENDING_VERIFICATION,
+        SubscriptionInvoice::STATUS_UNPAID,
         $trialEnd,
     );
-    $payment = SubscriptionPayment::query()->create([
-        'invoice_id' => $fixture['invoice']->id,
-        'payment_number' => 'PAY-TEST-'.Str::random(8),
-        'amount' => $fixture['invoice']->amount,
-        'proof_path' => 'subscription-proofs/test.jpg',
-        'status' => SubscriptionPayment::STATUS_PENDING,
-        'submitted_at' => now(),
-    ]);
 
-    $admin = platformAdminForTest();
-    app(TenantContext::class)->clear();
-    $this->actingAs($admin);
+    $this->actingAs($fixture['user'])
+        ->post(route('subscription.invoices.pay', $fixture['invoice']->id))
+        ->assertRedirect('https://sandbox.midtrans.com/pay/mock');
 
-    $service = app(SubscriptionBillingService::class);
-    $service->approvePayment($fixture['invoice']);
+    $payment = SubscriptionPayment::withoutGlobalScope('tenant')
+        ->where('invoice_id', $fixture['invoice']->id)
+        ->firstOrFail();
+    $payload = midtransPayloadForTest((string) $payment->gateway_order_id, 200_000);
+
+    notifyMidtransForTest($payload)->assertOk()->assertJson(['status' => 'ok']);
 
     $paid = SubscriptionPayment::withoutGlobalScope('tenant')->findOrFail($payment->id);
     $subscription = Subscription::withoutGlobalScope('tenant')->findOrFail($fixture['subscription']->id);
     $invoice = SubscriptionInvoice::withoutGlobalScope('tenant')->findOrFail($fixture['invoice']->id);
 
     expect($paid->status)->toBe(SubscriptionPayment::STATUS_PAID)
-        ->and($paid->verified_by)->toBe($admin->id)
+        ->and($paid->gateway_reference)->toBe($payload['transaction_id'])
+        ->and($paid->paid_at)->not->toBeNull()
+        ->and($paid->verified_by)->toBeNull()
         ->and($subscription->status)->toBe(Subscription::STATUS_ACTIVE)
         ->and($subscription->current_period_start->toDateString())->toBe($trialEnd->toDateString())
         ->and($subscription->current_period_end->toDateString())->toBe($trialEnd->copy()->addMonth()->toDateString())
         ->and($invoice->status)->toBe(SubscriptionInvoice::STATUS_PAID);
 
-    expect(DB::table('audit_logs')
+    $audit = AuditLog::withoutGlobalScope('tenant')
         ->where('action', 'platform.subscription_payment_approved')
         ->whereNull('tenant_id')
-        ->where('user_id', $admin->id)
-        ->exists())->toBeTrue();
+        ->whereNull('user_id');
 
-    expect(fn () => $service->approvePayment($fixture['invoice']))
-        ->toThrow(ValidationException::class);
+    expect($audit->count())->toBe(1);
+
+    notifyMidtransForTest($payload)->assertOk()->assertJson(['status' => 'ok']);
+
+    expect(SubscriptionPayment::withoutGlobalScope('tenant')
+        ->where('invoice_id', $fixture['invoice']->id)
+        ->count())->toBe(1)
+        ->and(AuditLog::withoutGlobalScope('tenant')
+            ->where('action', 'platform.subscription_payment_approved')
+            ->count())->toBe(1);
 });
 
-it('mengizinkan bukti dikirim ulang setelah pembayaran ditolak', function () {
-    Storage::fake('public');
+it('menolak notifikasi dengan signature salah atau nominal tidak cocok', function () {
+    fakeMidtransChargeForTest();
 
-    $legacy = Tenant::query()->where('slug', 'rm-salero-basamo-jati')->firstOrFail();
     $plan = SubscriptionPlan::query()->create([
         'name' => 'Paket Reguler',
         'code' => 'reguler',
         'price' => 150_000,
     ]);
-    $fixture = billingFixtureForTest($legacy, $plan);
-    $owner = User::factory()->owner()->create();
+    $fixture = billingFixtureForTest(
+        Tenant::query()->where('slug', 'rm-salero-basamo-jati')->firstOrFail(),
+        $plan,
+    );
 
-    $this->actingAs($owner)
-        ->post(route('subscription.proof.store', $fixture['invoice']->id), [
-            'proof' => proofUploadForTest('bukti-pertama.png'),
-        ])
-        ->assertRedirect(route('subscription.index'));
+    $this->actingAs($fixture['user'])
+        ->post(route('subscription.invoices.pay', $fixture['invoice']->id))
+        ->assertRedirect('https://sandbox.midtrans.com/pay/mock');
+
+    $payment = SubscriptionPayment::withoutGlobalScope('tenant')
+        ->where('invoice_id', $fixture['invoice']->id)
+        ->firstOrFail();
+
+    notifyMidtransForTest(midtransPayloadForTest(
+        (string) $payment->gateway_order_id,
+        150_000,
+        'settlement',
+        [],
+        false,
+    ))->assertForbidden();
+
+    notifyMidtransForTest(midtransPayloadForTest(
+        (string) $payment->gateway_order_id,
+        1,
+    ))->assertUnprocessable();
+
+    $unchanged = SubscriptionPayment::withoutGlobalScope('tenant')->findOrFail($payment->id);
+
+    expect($unchanged->status)->toBe(SubscriptionPayment::STATUS_PENDING)
+        ->and(SubscriptionInvoice::withoutGlobalScope('tenant')->findOrFail($fixture['invoice']->id)->status)
+        ->toBe(SubscriptionInvoice::STATUS_PENDING_VERIFICATION)
+        ->and(DB::table('audit_logs')->where('action', 'platform.subscription_payment_approved')->count())
+        ->toBe(0);
+});
+
+it('menolak pembayaran expire dan mengizinkan pembayaran ulang', function () {
+    Http::fake([
+        '*/v1/transactions' => Http::sequence()
+            ->push(['redirect_url' => 'https://sandbox.midtrans.com/pay/pertama'], 201)
+            ->push(['redirect_url' => 'https://sandbox.midtrans.com/pay/kedua'], 201),
+    ]);
+
+    $plan = SubscriptionPlan::query()->create([
+        'name' => 'Paket Reguler',
+        'code' => 'reguler',
+        'price' => 150_000,
+    ]);
+    $fixture = billingFixtureForTest(
+        Tenant::query()->where('slug', 'rm-salero-basamo-jati')->firstOrFail(),
+        $plan,
+    );
+
+    $this->actingAs($fixture['user'])
+        ->post(route('subscription.invoices.pay', $fixture['invoice']->id))
+        ->assertRedirect('https://sandbox.midtrans.com/pay/pertama');
 
     $first = SubscriptionPayment::withoutGlobalScope('tenant')
         ->where('invoice_id', $fixture['invoice']->id)
         ->firstOrFail();
 
-    $admin = platformAdminForTest();
-    app(TenantContext::class)->clear();
-    $this->actingAs($admin);
-    app(SubscriptionBillingService::class)->rejectPayment($fixture['invoice'], 'Bukti tidak terbaca.');
+    notifyMidtransForTest(midtransPayloadForTest(
+        (string) $first->gateway_order_id,
+        150_000,
+        'expire',
+        ['status_message' => 'Transaksi kedaluwarsa.'],
+    ))->assertOk();
 
-    $rejected = SubscriptionPayment::withoutGlobalScope('tenant')->findOrFail($first->id);
-    $rejectedInvoice = SubscriptionInvoice::withoutGlobalScope('tenant')->findOrFail($fixture['invoice']->id);
+    expect(SubscriptionPayment::withoutGlobalScope('tenant')->findOrFail($first->id)->status)
+        ->toBe(SubscriptionPayment::STATUS_REJECTED)
+        ->and(SubscriptionInvoice::withoutGlobalScope('tenant')->findOrFail($fixture['invoice']->id)->status)
+        ->toBe(SubscriptionInvoice::STATUS_REJECTED);
 
-    expect($rejected->status)->toBe(SubscriptionPayment::STATUS_REJECTED)
-        ->and($rejected->rejection_reason)->toBe('Bukti tidak terbaca.')
-        ->and($rejectedInvoice->status)->toBe(SubscriptionInvoice::STATUS_REJECTED)
-        ->and($rejectedInvoice->rejection_note)->toBe('Bukti tidak terbaca.');
+    $this->actingAs($fixture['user'])
+        ->post(route('subscription.invoices.pay', $fixture['invoice']->id))
+        ->assertRedirect('https://sandbox.midtrans.com/pay/kedua');
 
-    $this->actingAs($owner)
-        ->post(route('subscription.proof.store', $fixture['invoice']->id), [
-            'proof' => proofUploadForTest('bukti-kedua.png'),
-        ])
-        ->assertRedirect(route('subscription.index'));
-
-    $pending = SubscriptionPayment::withoutGlobalScope('tenant')
+    $second = SubscriptionPayment::withoutGlobalScope('tenant')
         ->where('invoice_id', $fixture['invoice']->id)
         ->where('status', SubscriptionPayment::STATUS_PENDING)
         ->firstOrFail();
-    $invoice = SubscriptionInvoice::withoutGlobalScope('tenant')->findOrFail($fixture['invoice']->id);
 
-    expect($pending->id)->not->toBe($first->id)
-        ->and($invoice->status)->toBe(SubscriptionInvoice::STATUS_PENDING_VERIFICATION)
-        ->and($invoice->rejection_note)->toBeNull();
+    expect($second->id)->not->toBe($first->id)
+        ->and($second->gateway_order_id)->not->toBe($first->gateway_order_id);
 });
 
 it('membuat satu invoice per periode walaupun scheduler dijalankan dua kali', function () {
@@ -326,4 +411,84 @@ it('tidak menagih langganan grandfathered', function () {
     expect(Artisan::output())->toContain('Invoice dibuat: 0')
         ->and(SubscriptionInvoice::query()->count())->toBe(0)
         ->and(Subscription::query()->findOrFail($subscription->id)->status)->toBe(Subscription::STATUS_TRIAL);
+});
+
+it('merekonsiliasi status gateway yang tertunda tanpa mengubah status terminal', function () {
+    fakeMidtransChargeForTest();
+
+    $plan = SubscriptionPlan::query()->create([
+        'name' => 'Paket Reguler',
+        'code' => 'reguler',
+        'price' => 180_000,
+    ]);
+    $fixture = billingFixtureForTest(
+        Tenant::query()->where('slug', 'rm-salero-basamo-jati')->firstOrFail(),
+        $plan,
+    );
+
+    $this->actingAs($fixture['user'])
+        ->post(route('subscription.invoices.pay', $fixture['invoice']->id))
+        ->assertRedirect('https://sandbox.midtrans.com/pay/mock');
+
+    $payment = SubscriptionPayment::withoutGlobalScope('tenant')
+        ->where('invoice_id', $fixture['invoice']->id)
+        ->firstOrFail();
+
+    Http::fake([
+        '*/v2/*/status' => Http::response(midtransPayloadForTest(
+            (string) $payment->gateway_order_id,
+            180_000,
+        ), 200),
+    ]);
+
+    Artisan::call('subscriptions:reconcile-midtrans');
+    expect(Artisan::output())->toContain('Pembayaran Midtrans diperiksa: 1');
+
+    expect(SubscriptionPayment::withoutGlobalScope('tenant')->findOrFail($payment->id)->status)
+        ->toBe(SubscriptionPayment::STATUS_PAID)
+        ->and(Subscription::withoutGlobalScope('tenant')->findOrFail($fixture['subscription']->id)->status)
+        ->toBe(Subscription::STATUS_ACTIVE);
+
+    Artisan::call('subscriptions:reconcile-midtrans');
+    expect(Artisan::output())->toContain('Pembayaran Midtrans diperiksa: 0 dari 0');
+});
+
+it('menolak konfirmasi ganda pada layanan tagihan', function () {
+    $legacy = Tenant::query()->where('slug', 'rm-salero-basamo-jati')->firstOrFail();
+    $plan = SubscriptionPlan::query()->create([
+        'name' => 'Paket Reguler',
+        'code' => 'reguler',
+        'price' => 200_000,
+    ]);
+    $fixture = billingFixtureForTest(
+        $legacy,
+        $plan,
+        SubscriptionInvoice::STATUS_PENDING_VERIFICATION,
+    );
+    $payment = SubscriptionPayment::query()->create([
+        'invoice_id' => $fixture['invoice']->id,
+        'payment_number' => 'PAY-TEST-'.Str::random(8),
+        'amount' => $fixture['invoice']->amount,
+        'gateway' => SubscriptionPayment::GATEWAY_MIDTRANS,
+        'gateway_order_id' => 'INV-TEST-ORDER-'.Str::random(8),
+        'status' => SubscriptionPayment::STATUS_PENDING,
+        'submitted_at' => now(),
+    ]);
+
+    $admin = platformAdminForTest();
+    app(TenantContext::class)->clear();
+    $this->actingAs($admin);
+
+    $service = app(SubscriptionBillingService::class);
+    $service->approvePayment($fixture['invoice']);
+
+    expect(SubscriptionPayment::withoutGlobalScope('tenant')->findOrFail($payment->id)->status)
+        ->toBe(SubscriptionPayment::STATUS_PAID)
+        ->and(AuditLog::withoutGlobalScope('tenant')
+            ->where('action', 'platform.subscription_payment_approved')
+            ->where('user_id', $admin->id)
+            ->count())->toBe(1);
+
+    expect(fn () => $service->approvePayment($fixture['invoice']))
+        ->toThrow(ValidationException::class);
 });

@@ -352,7 +352,7 @@ Keterbatasan yang tetap terbuka:
 
 - Smoke MySQL awalnya tertunda karena client `mysql` tidak tersedia; eksekusi dan hasilnya tercatat di §21.
 - Pemeriksaan desktop/tablet/mobile masih berupa review struktur dan build produksi, bukan perangkat fisik atau screenshot browser.
-- Belum ada uji konkurensi dua Super Admin yang menyetujui invoice yang sama secara bersamaan; pencegahan approval ganda saat ini diuji lewat status berulang, bukan parallel request.
+- Belum ada uji konkurensi dua Super Admin yang menyetujui invoice yang sama secara bersamaan pada saat checklist ini ditulis; kemudian ditambahkan di §23.
 - Belum ada notifikasi email/WhatsApp untuk invoice atau bukti yang ditolak.
 
 ## 21. Smoke MySQL dan perbaikan migration Phase 1
@@ -374,7 +374,7 @@ Perintah dan hasil:
 - `./vendor/bin/pint.bat --test` — **PASS**.
 - `git diff --check` — bersih.
 
-Catatan: smoke ini mengubah skema database lokal `padang_pos` dengan menambahkan migration yang memang tertunda; tidak ada baris bisnis yang dihapus atau diubah. Data produksi belum tersentuh. Pemeriksaan browser/perangkat/printer nyata dan uji konkurensi parallel approval tetap menjadi pekerjaan tersisa.
+Catatan: smoke ini mengubah skema database lokal `padang_pos` dengan menambahkan migration yang memang tertunda; tidak ada baris bisnis yang dihapus atau diubah. Data produksi belum tersentuh. Uji konkurensi approval kemudian ditambahkan di §23. Pemeriksaan browser/perangkat/printer nyata tetap menjadi pekerjaan tersisa.
 
 ## 22. Smoke staging lokal dan runbook deploy
 
@@ -404,4 +404,72 @@ Verifikasi pasca-smoke:
 
 Dokumentasi baru/terkait: `docs/DEPLOYMENT.md` berisi runbook staging/produksi, konfigurasi `.env`, perintah deploy tanpa `route:cache` karena route memakai Closure, cron scheduler, bootstrap Super Admin, smoke browser, dan rollback. `README.md` tidak lagi menyatakan registrasi publik tidak tersedia.
 
-Keputusan staging: staging lokal dinyatakan cukup karena pemilik tidak memiliki kartu kredit. Oracle, Render, dan Koyeb umumnya meminta kartu untuk verifikasi, sehingga tidak dipakai. Jika later dibutuhkan staging remote tanpa kartu, opsi yang mungkin adalah Fly.io dengan credit awal $1 (Docker + MySQL, sementara) atau GitHub Codespaces sesuai kuota; keduanya perlu peninjauan biaya/kuota tersendiri.
+Keputusan staging: staging lokal dinyatakan cukup karena pemilik tidak memiliki kartu kredit. Oracle, Render, dan Koyeb umumnya meminta kartu untuk verifikasi, sehingga tidak dipakai. Jika suatu saat nanti dibutuhkan staging remote tanpa kartu, opsi yang mungkin adalah Fly.io dengan credit awal $1 (Docker + MySQL, sementara) atau GitHub Codespaces sesuai kuota; keduanya perlu peninjauan biaya/kuota tersendiri.
+
+## 23. Uji konkurensi approval Super Admin
+
+Ditambahkan setelah penjelasan konsep billing manual kepada pemilik. Tujuannya menutup risiko dua verifier menyetujui invoice yang sama secara bersamaan.
+
+File:
+
+- `tests/Unit/SubscriptionApprovalConcurrencyTest.php` — test opt-in MySQL.
+- `tests/Support/approval_worker.php` — worker CLI yang mem-bootstrap aplikasi dan memanggil `SubscriptionBillingService::approvePayment()`.
+
+Test sengaja berada di `Unit` dan **tidak** memakai `RefreshDatabase`, karena `migrate:fresh` akan menghapus seluruh data pada database MySQL yang dipakai. Test otomatis **skipped** pada SQLite dan ketika flag belum disetel. Cara menjalankan:
+
+```powershell
+$env:DB_CONNECTION='mysql'; $env:DB_DATABASE='padang_pos'; $env:POS_MYSQL_CONCURRENCY_TEST='true'
+php artisan test tests/Unit/SubscriptionApprovalConcurrencyTest.php --colors=never
+```
+
+Mekanisme: fixture dibuat pada koneksi `pos_concurrency` terpisah, lalu dua proses PHP diluncurkan dengan `proc_open` dan mulai bersamaan pada timestamp yang sama. Kedua worker memanggil service yang sama terhadap satu invoice.
+
+Hasil:
+
+- **1 passed (11 assertions)** — tepat satu worker `ok`, satu worker `ValidationException` berisi "menunggu verifikasi".
+- Test mengembalikan error/exception handler bawaan setelah bootstrap Laravel; tanpa itu PHPUnit menandai test sebagai `risky`.
+- Suite penuh SQLite: **1 skipped, 210 passed (1378 assertions)** — uji MySQL tidak mengganggu suite normal.
+- State akhir: invoice `paid`, satu payment `paid` dengan `verified_by` admin, subscription `active`, satu audit platform dengan `tenant_id = null`.
+- **Mutation check:** dengan `lockForUpdate()` sementara dihapus dari `approvePayment()`, test **FAIL** karena dua worker berhasil (`Failed asserting that 2 is identical to 1`). File service dipulihkan dari HEAD dan test kembali PASS. Ini membuktikan test benar-benar menguji lock, bukan hanya status berurutan.
+- `verify_mysql_smoke.php` — **RESULT=OK**; jumlah baris tabel lama kembali sesuai backup.
+- Pemeriksaan prefiks `conc-`, `CONC-`, `CONCPAY-`, `concadmin_`, dan audit platform: **0 baris tersisa**.
+- Kredensial DB dilewatkan lewat environment proses worker, tidak ditulis ke file/repo, dan tidak dicetak ke log.
+
+## 24. Verifikasi Phase 3 — pembayaran Midtrans
+
+Pemilik mengganti alur transfer manual (§20 dan §22 adalah catatan historis) dengan Midtrans. Auto-debit/recurring dan notifikasi email ditunda; tujuan fase ini hanya gateway + konfirmasi webhook/rekonsiliasi. Dijalankan pada 29 November 2026.
+
+Perubahan utama:
+
+- `app/Services/MidtransGateway.php` — satu-satunya tempat yang memanggil Snap API dan Status API; tanda tangan `sha512(order_id + status_code + gross_amount + server_key)` diverifikasi dengan `hash_equals()`.
+- `SubscriptionBillingService::submitProof()` diganti `initiateGatewayPayment()`; ditambah `applyGatewayStatus()` yang menolak status terminal dan mempertahankan lock baris invoice pada `approvePayment()`/`rejectPayment()`.
+- `AuditLog::recordSystem()` untuk konfirmasi tanpa akun login (`tenant_id = null`, `user_id = null`); prosedur pemulihan Super Admin tetap memakai `recordPlatform()`.
+- Route `POST /subscription/invoices/{invoice}/pay` (auth + tenant + `can:manage-subscription`) dan `POST /billing/midtrans/notify` (tanpa auth, dikecualikan CSRF).
+- `subscriptions:reconcile-midtrans {--days=7}` dijadwalkan hourly dengan `withoutOverlapping()`; menjadi jalur konfirmasi utama karena staging lokal belum punya URL publik.
+- Form upload bukti dan tombol approve/reject manual dihapus dari frontend dan route.
+
+Database:
+
+- Migration baru `2026_11_29_000001_add_gateway_fields_to_subscription_payments.php`: menambah `gateway`, `gateway_order_id`, `gateway_reference`, `gateway_status`, `gateway_redirect_url`, `paid_at`; unique `gateway_order_id`/`gateway_reference`; index `(gateway, status)` dan `paid_at`; `proof_path` dibuat nullable dengan `down()` mengisi `''` sebelum restore `NOT NULL`.
+- `migrate`/`rollback`/`migrate` ulang pada SQLite isolat: **VERIFY=OK** (6 kolom dan 4 index hilang saat rollback, kembali saat migrate).
+- Migration diterapkan pada `padang_pos` setelah backup `padang_pos_backup_20261129_220539.json`; `verify_mysql_smoke.php` — **RESULT=OK**, tidak ada baris bisnis yang berubah.
+
+Hasil test:
+
+- `php artisan test tests/Feature/Subscription/SubscriptionBillingTest.php --colors=never` — **10 passed**: isolasi tenant, kasir 403, tenant suspended tetap boleh bayar, settlement aktif + replay idempoten, signature/nominal invalid, expire → rejected lalu bayar ulang, invoice sekali per periode, grandfathered tidak ditagih, rekonsiliasi command, approval ganda ditolak.
+- `php artisan test --colors=never --compact` — **213 passed (1 skipped)**.
+- Uji konkurensi MySQL: **1 passed (11 assertions)**. Awalnya gagal (`Failed asserting that 0 is identical to 1`) karena migration gateway masih **Pending** pada `padang_pos`, sehingga `UPDATE paid_at/gateway_status` gagal di kedua worker. Setelah migration diterapkan, test kembali PASS; lock `approvePayment()` tetap terbukti diperlukan oleh mutation check di §23.
+- Pemeriksaan sisa fixture konkurensi: **0 baris**; `verify_mysql_smoke.php` — **RESULT=OK**.
+
+Quality gate:
+
+- `./vendor/bin/pint.bat` — PASS.
+- `npx tsc --noEmit`, `npx eslint .`, `npm run format:check`, `npm run build` — bersih/sukses.
+- `git diff --check` — bersih.
+
+Keterbatasan yang tetap terbuka:
+
+- Belum ada kredensial sandbox Midtrans pemilik, jadi tidak ada charge live; test memakai `Http::fake()` dan signature buatan.
+- Webhook belum diuji dari Midtrans karena tidak ada URL publik; jalur rekonsiliasi yang diuji.
+- Notifikasi email (`Invoice terbit` ke owner + admin tenant + Super Admin) sudah diputuskan tetapi belum diimplementasikan.
+- Pemeriksaan desktop/mobile masih berupa review struktur dan build produksi, bukan perangkat fisik.

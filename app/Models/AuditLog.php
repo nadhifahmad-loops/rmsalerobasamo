@@ -120,4 +120,39 @@ class AuditLog extends Model
 
         return $log;
     }
+
+    /**
+     * Catat konfirmasi otomatis dari payment gateway, tanpa akun login.
+     *
+     * Event dan model guard dilewati seperti pada recordPlatform(): callback
+     * gateway memang bukan pengguna tenant dan tidak boleh terlihat di query
+     * tenant. Jangan memasukkan kredensial atau payload gateway mentah.
+     *
+     * @param  array<string, mixed>  $metadata
+     */
+    public static function recordSystem(
+        string $action,
+        string $entityType,
+        int|string|null $entityId = null,
+        array $metadata = [],
+    ): static {
+        /** @var static $log */
+        $log = static::withoutEvents(function () use ($action, $entityType, $entityId, $metadata): static {
+            $log = new static;
+            $log->forceFill([
+                'tenant_id' => null,
+                'user_id' => null,
+                'action' => $action,
+                'entity_type' => $entityType,
+                'entity_id' => $entityId,
+                'metadata' => $metadata === [] ? null : $metadata,
+                'ip_address' => null,
+            ]);
+            $log->save();
+
+            return $log;
+        });
+
+        return $log;
+    }
 }
