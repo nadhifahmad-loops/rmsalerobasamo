@@ -2,11 +2,16 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\BelongsToTenant;
+use App\Support\TenantContext;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use RuntimeException;
 
 class AuditLog extends Model
 {
+    use BelongsToTenant;
+
     /**
      * Audit logs are append-only records; they are never updated.
      */
@@ -69,5 +74,50 @@ class AuditLog extends Model
             'metadata' => $metadata === [] ? null : $metadata,
             'ip_address' => request()?->ip(),
         ]);
+    }
+
+    /**
+     * Catat aksi Super Admin di luar konteks tenant.
+     *
+     * Ini satu-satunya penulisan audit tanpa tenant. Event/model guard sengaja
+     * dilewati karena akun platform memang tidak memiliki tenant; query tenant
+     * tetap tidak pernah melihat baris ini berkat global scope BelongsToTenant.
+     *
+     * @param  array<string, mixed>  $metadata
+     */
+    public static function recordPlatform(
+        string $action,
+        string $entityType,
+        int|string|null $entityId = null,
+        array $metadata = [],
+    ): static {
+        $user = auth()->user();
+
+        if ($user === null || $user->tenant_id !== null) {
+            throw new RuntimeException('Platform audit memerlukan akun platform yang login.');
+        }
+
+        if (app(TenantContext::class)->id() !== null) {
+            throw new RuntimeException('Platform audit tidak boleh ditulis di dalam konteks tenant.');
+        }
+
+        /** @var static $log */
+        $log = static::withoutEvents(function () use ($user, $action, $entityType, $entityId, $metadata): static {
+            $log = new static;
+            $log->forceFill([
+                'tenant_id' => null,
+                'user_id' => $user->id,
+                'action' => $action,
+                'entity_type' => $entityType,
+                'entity_id' => $entityId,
+                'metadata' => $metadata === [] ? null : $metadata,
+                'ip_address' => request()?->ip(),
+            ]);
+            $log->save();
+
+            return $log;
+        });
+
+        return $log;
     }
 }

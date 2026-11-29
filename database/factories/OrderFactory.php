@@ -6,6 +6,7 @@ use App\Models\DiningTable;
 use App\Models\Order;
 use App\Models\Shift;
 use App\Models\User;
+use App\Support\TenantContext;
 use Illuminate\Database\Eloquent\Factories\Factory;
 use Illuminate\Support\Str;
 
@@ -20,6 +21,7 @@ class OrderFactory extends Factory
     public function definition(): array
     {
         return [
+            'tenant_id' => app(TenantContext::class)->requireId(),
             'order_number' => 'ORD-'.now('Asia/Jakarta')->format('Ymd').'-'.Str::upper(Str::random(6)),
             'order_type' => Order::TYPE_DINE_IN,
             'dining_table_id' => DiningTable::factory(),

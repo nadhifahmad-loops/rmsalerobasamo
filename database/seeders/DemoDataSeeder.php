@@ -18,6 +18,7 @@ class DemoDataSeeder extends Seeder
         }
 
         $this->call([
+            TenantSeeder::class,
             RoleSeeder::class,
             CatalogSeeder::class,
             DemoProductImageSeeder::class,

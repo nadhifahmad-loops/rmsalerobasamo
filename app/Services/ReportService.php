@@ -41,6 +41,7 @@ final class ReportService
         $transactions = (clone $paidOrders)->count();
         $revenue = (int) (clone $paidOrders)
             ->join('payments', 'payments.order_id', '=', 'orders.id')
+            ->whereColumn('payments.tenant_id', 'orders.tenant_id')
             ->where('payments.status', Payment::STATUS_PAID)
             ->sum('payments.amount');
         $itemsSold = (int) OrderItem::query()
@@ -49,6 +50,7 @@ final class ReportService
 
         $methods = Payment::query()
             ->join('orders', 'orders.id', '=', 'payments.order_id')
+            ->whereColumn('payments.tenant_id', 'orders.tenant_id')
             ->where('payments.status', Payment::STATUS_PAID)
             ->where('orders.status', Order::STATUS_PAID)
             ->whereBetween('orders.paid_at', [$range['from'], $range['to']])
@@ -67,6 +69,7 @@ final class ReportService
 
         $topItems = OrderItem::query()
             ->join('orders', 'orders.id', '=', 'order_items.order_id')
+            ->whereColumn('order_items.tenant_id', 'orders.tenant_id')
             ->where('orders.status', Order::STATUS_PAID)
             ->whereBetween('orders.paid_at', [$range['from'], $range['to']])
             ->selectRaw(
@@ -102,6 +105,7 @@ final class ReportService
 
         $cashByShift = Payment::query()
             ->join('orders', 'orders.id', '=', 'payments.order_id')
+            ->whereColumn('payments.tenant_id', 'orders.tenant_id')
             ->whereIn('orders.shift_id', $shifts->pluck('id'))
             ->where('orders.status', Order::STATUS_PAID)
             ->where('payments.status', Payment::STATUS_PAID)

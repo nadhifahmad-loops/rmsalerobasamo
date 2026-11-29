@@ -2,12 +2,14 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\BelongsToTenant;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class Payment extends Model
 {
+    use BelongsToTenant;
     use HasFactory;
 
     public const METHOD_CASH = 'CASH';
@@ -69,6 +71,19 @@ class Payment extends Model
             'received_amount' => 'integer',
             'change_amount' => 'integer',
         ];
+    }
+
+    /**
+     * Cari idempotency key secara global.
+     *
+     * BUSINESS-RULES §6.10 melarang key dipakai order lain, termasuk antar
+     * tenant. Ini satu-satunya query payment yang sengaja tanpa scope tenant.
+     */
+    public static function findByIdempotencyKey(string $key): ?self
+    {
+        return static::withoutGlobalScope('tenant')
+            ->where('idempotency_key', $key)
+            ->first();
     }
 
     /**

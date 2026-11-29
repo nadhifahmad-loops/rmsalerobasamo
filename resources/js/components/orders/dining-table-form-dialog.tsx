@@ -29,11 +29,11 @@ export function DiningTableFormDialog({ open, onOpenChange, table }: DiningTable
         const options = { preserveScroll: true, onSuccess: () => onOpenChange(false) };
 
         if (isEditing && table) {
-            form.put(`/tables/${table.id}`, options);
+            form.put(route('tables.update', table.id), options);
             return;
         }
 
-        form.post('/tables', options);
+        form.post(route('tables.store'), options);
     };
 
     return (

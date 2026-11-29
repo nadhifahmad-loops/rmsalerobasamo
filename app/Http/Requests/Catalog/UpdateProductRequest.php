@@ -2,6 +2,7 @@
 
 namespace App\Http\Requests\Catalog;
 
+use App\Support\TenantContext;
 use Illuminate\Validation\Rule;
 
 class UpdateProductRequest extends CatalogRequest
@@ -12,7 +13,9 @@ class UpdateProductRequest extends CatalogRequest
     public function rules(): array
     {
         return [
-            'category_id' => ['required', 'integer', Rule::exists('categories', 'id')->where('is_active', true)],
+            'category_id' => ['required', 'integer', Rule::exists('categories', 'id')
+                ->where('tenant_id', app(TenantContext::class)->requireId())
+                ->where('is_active', true)],
             'name' => ['required', 'string', 'max:150'],
             'description' => ['nullable', 'string', 'max:500'],
             'unit' => ['required', 'string', 'max:30'],

@@ -4,7 +4,9 @@ use App\Http\Controllers\Settings\PasswordController;
 use App\Http\Controllers\Settings\ProfileController;
 use Illuminate\Support\Facades\Route;
 
-Route::middleware('auth')->group(function () {
+// Tenant resolution tetap dijalankan agar shared props memuat tenant aktif,
+// tetapi akun platform tanpa tenant boleh mengubah profil/password sendiri.
+Route::middleware(['auth', 'tenant'])->group(function () {
     Route::redirect('settings', '/settings/profile');
 
     Route::get('settings/profile', [ProfileController::class, 'edit'])->name('profile.edit');

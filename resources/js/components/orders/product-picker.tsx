@@ -19,7 +19,7 @@ export function ProductPicker({ orderId, products, categories, filters, canEdit 
         setAddingVariant(variantId);
 
         router.post(
-            `/orders/${orderId}/items`,
+            route('orders.items.store', orderId),
             { product_id: productId, product_variant_id: variantId, quantity: 1 },
             {
                 preserveScroll: true,
@@ -30,7 +30,7 @@ export function ProductPicker({ orderId, products, categories, filters, canEdit 
 
     return (
         <ProductGrid
-            url={`/orders/${orderId}`}
+            url={route('orders.show', orderId)}
             products={products}
             categories={categories}
             filters={filters}

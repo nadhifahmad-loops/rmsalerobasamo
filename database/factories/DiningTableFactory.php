@@ -3,6 +3,7 @@
 namespace Database\Factories;
 
 use App\Models\DiningTable;
+use App\Support\TenantContext;
 use Illuminate\Database\Eloquent\Factories\Factory;
 
 /**
@@ -16,6 +17,7 @@ class DiningTableFactory extends Factory
     public function definition(): array
     {
         return [
+            'tenant_id' => app(TenantContext::class)->requireId(),
             'table_number' => (string) fake()->unique()->numberBetween(1, 500),
             'label' => null,
             'is_active' => true,

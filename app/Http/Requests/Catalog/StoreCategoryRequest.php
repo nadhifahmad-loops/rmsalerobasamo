@@ -2,6 +2,7 @@
 
 namespace App\Http\Requests\Catalog;
 
+use App\Support\TenantContext;
 use Illuminate\Validation\Rule;
 
 class StoreCategoryRequest extends CatalogRequest
@@ -12,7 +13,7 @@ class StoreCategoryRequest extends CatalogRequest
     public function rules(): array
     {
         return [
-            'name' => ['required', 'string', 'max:100', Rule::unique('categories', 'name')],
+            'name' => ['required', 'string', 'max:100', Rule::unique('categories', 'name')->where('tenant_id', app(TenantContext::class)->requireId())],
             'sort_order' => ['sometimes', 'integer', 'min:0', 'max:9999'],
             'is_active' => ['sometimes', 'boolean'],
         ];

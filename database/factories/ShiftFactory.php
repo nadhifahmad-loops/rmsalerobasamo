@@ -4,6 +4,7 @@ namespace Database\Factories;
 
 use App\Models\Shift;
 use App\Models\User;
+use App\Support\TenantContext;
 use Illuminate\Database\Eloquent\Factories\Factory;
 
 /**
@@ -17,6 +18,7 @@ class ShiftFactory extends Factory
     public function definition(): array
     {
         return [
+            'tenant_id' => app(TenantContext::class)->requireId(),
             'cashier_id' => User::factory(),
             'opening_cash' => 100_000,
             'expected_cash' => null,

@@ -3,6 +3,8 @@
 namespace App\Http\Requests\Takeaway;
 
 use App\Http\Requests\Orders\OrderRequest;
+use App\Support\TenantContext;
+use Illuminate\Validation\Rule;
 
 final class StoreTakeawayOrderRequest extends OrderRequest
 {
@@ -16,8 +18,16 @@ final class StoreTakeawayOrderRequest extends OrderRequest
         return [
             'notes' => $this->notesRules(),
             'items' => ['required', 'array', 'min:1', 'max:'.$maxItems],
-            'items.*.product_id' => ['required', 'integer', 'exists:products,id'],
-            'items.*.product_variant_id' => ['required', 'integer', 'exists:product_variants,id'],
+            'items.*.product_id' => [
+                'required',
+                'integer',
+                Rule::exists('products', 'id')->where('tenant_id', app(TenantContext::class)->requireId()),
+            ],
+            'items.*.product_variant_id' => [
+                'required',
+                'integer',
+                Rule::exists('product_variants', 'id')->where('tenant_id', app(TenantContext::class)->requireId()),
+            ],
             'items.*.quantity' => $this->quantityRules(),
             'items.*.notes' => $this->notesRules(),
         ];

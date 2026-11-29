@@ -14,7 +14,7 @@ import HeadingSmall from '@/components/heading-small';
 const breadcrumbs: BreadcrumbItem[] = [
     {
         title: 'Profil',
-        href: '/settings/profile',
+        href: route('profile.edit'),
     },
 ];
 

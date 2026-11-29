@@ -10,6 +10,15 @@ export interface BreadcrumbItem {
     href: string;
 }
 
+export interface Tenant {
+    id: number;
+    name: string;
+    slug: string;
+    status: 'active' | 'suspended' | 'inactive';
+    timezone: string;
+    currency: string;
+}
+
 export interface User {
     id: number;
     name: string;
@@ -37,6 +46,8 @@ export interface NavGroup {
 
 export interface SharedData {
     name: string;
+    tenant: Tenant | null;
+    is_platform_admin?: boolean;
     auth: Auth;
     flash?: {
         success?: string | null;

@@ -22,13 +22,13 @@ export function MobileBottomNav({ className }: { className?: string }) {
     // Maksimal lima tujuan agar area sentuh tetap lega. Riwayat/Takeaway/Shift
     // tetap dapat diakses dari halaman Pesanan dan sidebar.
     const navItems: MobileNavItem[] = [
-        { title: 'Beranda', url: '/dashboard', icon: Home },
-        { title: 'Meja', url: '/tables', icon: Armchair },
-        { title: 'Pesanan', url: '/orders', icon: ClipboardList },
+        { title: 'Beranda', url: route('dashboard'), icon: Home },
+        { title: 'Meja', url: route('tables.index'), icon: Armchair },
+        { title: 'Pesanan', url: route('orders.index'), icon: ClipboardList },
         ...(user?.permissions['view-reports']
-            ? [{ title: 'Laporan', url: '/reports', icon: BarChart3 }]
-            : [{ title: 'Riwayat', url: '/orders?view=history', icon: History }]),
-        { title: 'Akun', url: '/settings/profile', icon: Settings },
+            ? [{ title: 'Laporan', url: route('reports.index'), icon: BarChart3 }]
+            : [{ title: 'Riwayat', url: route('orders.index', { view: 'history' }), icon: History }]),
+        { title: 'Akun', url: route('profile.edit'), icon: Settings },
     ];
 
     return (
@@ -38,7 +38,7 @@ export function MobileBottomNav({ className }: { className?: string }) {
         >
             <div className="grid" style={{ gridTemplateColumns: `repeat(${navItems.length}, minmax(0, 1fr))` }}>
                 {navItems.map((item) => {
-                    const isActive = url === item.url || (item.url !== '/dashboard' && url.startsWith(item.url));
+                    const isActive = url === item.url || (item.url !== route('dashboard') && url.startsWith(item.url));
 
                     return (
                         <Link

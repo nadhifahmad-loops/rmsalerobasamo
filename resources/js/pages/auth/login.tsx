@@ -4,7 +4,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import AuthLayout from '@/layouts/auth-layout';
-import { Head, useForm } from '@inertiajs/react';
+import { Head, Link, useForm } from '@inertiajs/react';
 import { LoaderCircle } from 'lucide-react';
 import { FormEventHandler } from 'react';
 
@@ -80,6 +80,13 @@ export default function Login() {
                         {processing && <LoaderCircle className="h-4 w-4 animate-spin" />}
                         Masuk
                     </Button>
+
+                    <p className="text-muted-foreground text-center text-sm">
+                        Belum punya usaha?{' '}
+                        <Link href={route('register')} className="underline">
+                            Daftar
+                        </Link>
+                    </p>
                 </div>
             </form>
         </AuthLayout>

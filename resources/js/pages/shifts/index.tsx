@@ -14,7 +14,7 @@ import type { OpenShiftFormValue, ShiftRow, ShiftsPageProps } from '@/types/shif
 import { Head, useForm, usePage } from '@inertiajs/react';
 import type { FormEvent } from 'react';
 
-const breadcrumbs: BreadcrumbItem[] = [{ title: 'Shift', href: '/shifts' }];
+const breadcrumbs: BreadcrumbItem[] = [{ title: 'Shift', href: route('shifts.index') }];
 
 function ShiftRowView({ shift }: { shift: ShiftRow }) {
     return (
@@ -61,7 +61,7 @@ export default function ShiftsIndex({ shifts, activeShift, managedShifts, canMan
 
     const submitOpen = (event: FormEvent<HTMLFormElement>) => {
         event.preventDefault();
-        openForm.post('/shifts', { preserveScroll: true });
+        openForm.post(route('shifts.store'), { preserveScroll: true });
     };
 
     return (

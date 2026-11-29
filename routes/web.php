@@ -19,7 +19,7 @@ Route::get('/', function () {
     return redirect()->route(Auth::check() ? 'dashboard' : 'login');
 })->name('home');
 
-Route::middleware(['auth'])->group(function () {
+Route::middleware(['auth', 'tenant', 'tenant.active'])->group(function () {
     Route::get('dashboard', fn () => inertia('dashboard'))->name('dashboard');
 
     // Katalog read-only: dapat dilihat kasir, admin, dan owner.

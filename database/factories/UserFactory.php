@@ -4,6 +4,7 @@ namespace Database\Factories;
 
 use App\Models\Role;
 use App\Models\User;
+use App\Support\TenantContext;
 use Illuminate\Database\Eloquent\Factories\Factory;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
@@ -26,6 +27,7 @@ class UserFactory extends Factory
     public function definition(): array
     {
         return [
+            'tenant_id' => app(TenantContext::class)->requireId(),
             'name' => fake()->name(),
             'username' => Str::lower(fake()->unique()->userName()).fake()->unique()->numberBetween(1, 999),
             'email' => fake()->unique()->safeEmail(),
@@ -34,6 +36,16 @@ class UserFactory extends Factory
             'is_active' => true,
             'remember_token' => Str::random(10),
         ];
+    }
+
+    /**
+     * Akun platform tidak memiliki tenant dan hanya boleh memakai area /platform.
+     */
+    public function platform(): static
+    {
+        return $this->state(fn (array $attributes): array => [
+            'tenant_id' => null,
+        ]);
     }
 
     /**

@@ -3,6 +3,7 @@
 namespace Database\Seeders;
 
 use App\Models\Product;
+use App\Support\TenantContext;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Storage;
@@ -63,6 +64,10 @@ class DemoProductImageSeeder extends Seeder
     {
         if (app()->environment('production')) {
             throw new RuntimeException('DemoProductImageSeeder tidak boleh dijalankan di environment production.');
+        }
+
+        if (app(TenantContext::class)->id() === null) {
+            $this->call(TenantSeeder::class);
         }
 
         $sourceDirectory = public_path('images/products/demo');

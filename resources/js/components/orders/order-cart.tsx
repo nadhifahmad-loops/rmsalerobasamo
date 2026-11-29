@@ -26,7 +26,7 @@ export function OrderCart({ order, canEdit, productImages }: OrderCartProps) {
         }
 
         setProcessing(true);
-        router.delete(`/orders/${order.id}/items/${deleting.id}`, {
+        router.delete(route('orders.items.destroy', [order.id, deleting.id]), {
             preserveScroll: true,
             onFinish: () => {
                 setProcessing(false);

@@ -12,8 +12,8 @@ import { ArrowLeft, Plus, Trash2 } from 'lucide-react';
 import type { FormEvent } from 'react';
 
 const breadcrumbs: BreadcrumbItem[] = [
-    { title: 'Produk', href: '/products' },
-    { title: 'Tambah produk', href: '/products/create' },
+    { title: 'Produk', href: route('products.index') },
+    { title: 'Tambah produk', href: route('products.create') },
 ];
 
 interface CreateProductProps {
@@ -69,7 +69,7 @@ export default function CreateProduct({ categories }: CreateProductProps) {
             ...data,
             variants: data.variants.map((variant) => ({ ...variant, price: Number(variant.price) })),
         }));
-        form.post('/products', { preserveScroll: true, forceFormData: true });
+        form.post(route('products.store'), { preserveScroll: true, forceFormData: true });
     };
 
     const noCategories = categories.length === 0;
@@ -85,7 +85,7 @@ export default function CreateProduct({ categories }: CreateProductProps) {
                         <p className="text-muted-foreground mt-1 text-sm">Produk harus memiliki minimal satu variasi harga.</p>
                     </div>
                     <Button asChild variant="ghost" size="sm">
-                        <Link href="/products">
+                        <Link href={route('products.index')}>
                             <ArrowLeft aria-hidden="true" />
                             Kembali ke produk
                         </Link>
@@ -95,7 +95,7 @@ export default function CreateProduct({ categories }: CreateProductProps) {
                 {noCategories && (
                     <div className="border-warning/60 bg-soft-yellow rounded-md border p-4 text-sm">
                         Belum ada kategori aktif.{' '}
-                        <Link href="/categories" className="underline underline-offset-4">
+                        <Link href={route('categories.index')} className="underline underline-offset-4">
                             Buat kategori terlebih dahulu
                         </Link>
                         .
@@ -246,7 +246,7 @@ export default function CreateProduct({ categories }: CreateProductProps) {
 
                     <div className="flex flex-wrap justify-end gap-2">
                         <Button asChild variant="outline">
-                            <Link href="/products">Batal</Link>
+                            <Link href={route('products.index')}>Batal</Link>
                         </Button>
                         <Button type="submit" disabled={form.processing || noCategories}>
                             {form.processing ? 'Menyimpan…' : 'Simpan produk'}

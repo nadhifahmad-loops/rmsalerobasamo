@@ -2,6 +2,8 @@
 
 namespace App\Models;
 
+use App\Support\TenantContext;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -18,6 +20,7 @@ class User extends Authenticatable
      * @var list<string>
      */
     protected $fillable = [
+        'tenant_id',
         'name',
         'username',
         'email',
@@ -51,9 +54,29 @@ class User extends Authenticatable
     protected function casts(): array
     {
         return [
+            'tenant_id' => 'integer',
             'password' => 'hashed',
             'is_active' => 'boolean',
         ];
+    }
+
+    /**
+     * User tidak memakai global scope tenant karena autentikasi harus
+     * mencari username/email sebelum tenant resolution berjalan.
+     *
+     * @return BelongsTo<Tenant, $this>
+     */
+    public function tenant(): BelongsTo
+    {
+        return $this->belongsTo(Tenant::class);
+    }
+
+    /**
+     * @param  Builder<User>  $query
+     */
+    public function scopeForCurrentTenant(Builder $query): Builder
+    {
+        return $query->where('tenant_id', app(TenantContext::class)->requireId());
     }
 
     /**

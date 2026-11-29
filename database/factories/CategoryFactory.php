@@ -3,6 +3,7 @@
 namespace Database\Factories;
 
 use App\Models\Category;
+use App\Support\TenantContext;
 use Illuminate\Database\Eloquent\Factories\Factory;
 
 /**
@@ -16,6 +17,7 @@ class CategoryFactory extends Factory
     public function definition(): array
     {
         return [
+            'tenant_id' => app(TenantContext::class)->requireId(),
             'name' => 'Kategori '.fake()->unique()->word(),
             'is_active' => true,
             'sort_order' => fake()->numberBetween(0, 50),

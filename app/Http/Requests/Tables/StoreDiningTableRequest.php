@@ -2,6 +2,7 @@
 
 namespace App\Http\Requests\Tables;
 
+use App\Support\TenantContext;
 use Illuminate\Validation\Rule;
 
 class StoreDiningTableRequest extends DiningTableRequest
@@ -12,7 +13,7 @@ class StoreDiningTableRequest extends DiningTableRequest
     public function rules(): array
     {
         return [
-            'table_number' => ['required', 'string', 'max:30', Rule::unique('dining_tables', 'table_number')],
+            'table_number' => ['required', 'string', 'max:30', Rule::unique('dining_tables', 'table_number')->where('tenant_id', app(TenantContext::class)->requireId())],
             'label' => ['nullable', 'string', 'max:80'],
             'is_active' => ['sometimes', 'boolean'],
         ];

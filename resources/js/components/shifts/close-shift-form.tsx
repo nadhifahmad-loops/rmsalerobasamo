@@ -24,7 +24,7 @@ export function CloseShiftForm({ shiftId, cashier, openedAt, openingCash, expect
 
     const submit = (event: FormEvent<HTMLFormElement>) => {
         event.preventDefault();
-        form.put(`/shifts/${shiftId}/close`, { preserveScroll: true });
+        form.put(route('shifts.close', shiftId), { preserveScroll: true });
     };
 
     return (

@@ -52,6 +52,16 @@ return [
         'idempotency_key_max_length' => 100,
     ],
 
+    /*
+     * Langganan platform. Harga paket dibuat Super Admin di /platform dan
+     * disimpan di database; tidak ada harga hardcode di sini.
+     */
+    'billing' => [
+        'trial_months' => 1,
+        'page_size' => 15,
+        'proof_max_kb' => 5120,
+    ],
+
     'user_seed_accounts' => [
         [
             'name' => 'Pemilik Rumah Makan',

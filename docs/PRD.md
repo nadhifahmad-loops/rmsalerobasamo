@@ -1,16 +1,18 @@
 # Product Requirements Document (PRD)
 
-**Produk:** POS Rumah Makan Padang  
-**Versi:** 1.2  
-**Status:** Draft untuk validasi operasional dan implementasi MVP  
-**Platform:** Responsive web application  
-**Bahasa UI:** Bahasa Indonesia  
-**Mata uang:** Rupiah (IDR)  
-**Zona waktu tampilan:** Asia/Jakarta
+- **Produk:** POS Rumah Makan Padang
+- **Versi:** 1.3
+- **Status:** Draft untuk validasi operasional dan implementasi MVP (fondasi multi-tenant dan billing platform)
+- **Platform:** Responsive web application
+- **Bahasa UI:** Bahasa Indonesia
+- **Mata uang:** Rupiah (IDR)
+- **Zona waktu tampilan:** Asia/Jakarta
 
 ## 1. Ringkasan produk
 
 Aplikasi Point of Sale (POS) berbasis web untuk mendukung pencatatan pesanan, pengelolaan meja, pembayaran, struk, shift kasir, dan laporan penjualan rumah makan Padang.
+
+Produk dikembangkan sebagai platform POS multi-tenant: satu deployment melayani beberapa rumah makan dengan data yang terisolasi, masa trial satu bulan, paket langganan, dan billing manual yang diverifikasi Super Admin. Alur POS inti tetap menjadi sumber omzet; pembayaran langganan adalah produk terpisah dan tidak masuk laporan penjualan usaha.
 
 Sistem harus dapat digunakan melalui desktop, tablet, dan smartphone. Pada layar mobile, pengalaman harus dirancang menyerupai aplikasi mobile dengan navigasi dan interaksi yang sesuai layar sentuh.
 
@@ -70,6 +72,19 @@ Dapat:
 - Mengelola atau menyetujui tindakan sensitif sesuai kebijakan.
 
 Untuk MVP, Owner dapat menggunakan permission Admin bila pemilik belum memerlukan pemisahan akses. Struktur RBAC tetap harus memungkinkan role terpisah.
+
+### Super Admin (akun platform)
+
+Dapat:
+- Mengakses dashboard platform di `/platform` dengan metrik MRR, pendapatan langganan, jumlah tenant, status subscription, dan invoice menunggu verifikasi.
+- Mengelola katalog paket (nama, kode, harga, interval, status aktif, urutan).
+- Melihat daftar tenant, detail tenant, dan invoice seluruh tenant.
+- Menyetujui atau menolak bukti pembayaran subscription.
+- Mengubah status tenant (`active`, `suspended`, `inactive`).
+
+Tidak dapat:
+- Memakai area POS tenant atau mengubah data transaksi tenant.
+- Menjadi sekadar role `owner` pada salah satu tenant. Super Admin adalah akun platform tanpa `tenant_id` yang terdaftar di `platform_admins`.
 
 ## 3. Ruang lingkup MVP
 
@@ -285,10 +300,58 @@ Browser modern desktop, Android, dan iOS. Halaman operasional utama harus dapat 
 - Struk dapat dilihat dan dicetak.
 - Halaman utama nyaman digunakan pada desktop dan mobile.
 - Tidak ada tombol utama yang hanya menjadi placeholder.
+- Registrasi publik membuat tenant, owner, dan trial satu bulan secara atomik; kegagalan apa pun menggulung seluruh perubahan.
+- Username dan email unik global, sehingga login tetap satu langkah tanpa pemilih tenant.
+- Tenant hanya melihat dan mengubah datanya sendiri, termasuk tagihan dan bukti pembayaran.
+- Tenant lama tetap aktif dan grandfathered: tanpa countdown trial dan tanpa tagihan otomatis.
+- Invoice pertama dibuat otomatis setelah trial berakhir, paling banyak satu invoice per periode.
+- Owner dapat mengunggah bukti transfer; nominal tagihan diambil backend dari paket, bukan dari form.
+- Super Admin dapat menyetujui atau menolak bukti; approval ganda ditolak dan seluruh tindakan diaudit.
+- Pembayaran subscription yang disetujui mengaktifkan langganan untuk periode pada invoice, bukan periode baru gratis.
+- MRR hanya menghitung subscription `active`; pendapatan hanya menghitung pembayaran subscription `paid`.
+- Area `/platform` hanya dapat diakses akun yang terdaftar sebagai Super Admin, bukan role owner.
 
 Catatan implementasi Phase 5: takeaway dibuat sebagai order tanpa meja dalam satu transaction lalu langsung diarahkan ke checkout; pembayaran penuh tetap satu payment per order. Riwayat memakai filter `view=active|history` pada endpoint `/orders` yang sama. Shift dapat dibuka/ditutup kasir, dan laporan penjualan + CSV tersedia untuk admin/owner. Laporan hanya menghitung order `PAID` berdasarkan `paid_at`; `OPEN`, `AWAITING_PAYMENT`, dan `VOIDED` bukan omzet.
 
-## 7. Asumsi yang perlu dikonfirmasi
+## 7. Arahan perluasan platform multi-tenant
+
+Keputusan yang sudah dikonfirmasi pemilik:
+
+1. Database dan schema bersifat shared; isolasi data memakai `tenant_id` dan konteks tenant di server.
+2. Tenant awal `RM Salero Basamo Jati` menjadi tenant aktif grandfathered: tanpa countdown trial dan tanpa tagihan otomatis.
+3. `username`/`email` unik global; login tetap satu langkah tanpa pemilih tenant.
+4. URL aplikasi tidak memakai prefix tenant; tenant ditentukan dari akun yang login.
+5. Jika pembayaran paket dilakukan saat trial masih berjalan, periode langganan baru mulai setelah trial berakhir; sisa trial tidak hangus.
+6. Super Admin adalah akun platform terpisah (tanpa tenant), bukan sekadar role `owner`.
+7. Platform metrics: MRR dari harga plan subscription `active`; pendapatan dari pembayaran subscription berstatus `paid`.
+
+### 7.1 Registrasi dan trial (Phase 2)
+
+- Halaman `/register` tersedia untuk tamu dan menampilkan paket aktif yang diinput Super Admin.
+- Registrasi wajib memilih paket. Proses membuat tenant, `business_settings`, akun owner dengan role `owner`, dan subscription `trial` dalam satu database transaction.
+- Trial berlaku satu bulan kalender sejak tanggal registrasi (`trial_ends_at`); sisa trial tidak hangus bila tenant membayar lebih awal.
+- Registrasi berhasil langsung login sebagai owner dan mengarahkan ke `dashboard`.
+- Nama usaha, jenis usaha, nama owner, username, email, telepon, dan password divalidasi server-side.
+
+### 7.2 Paket, invoice, dan billing manual (Phase 2)
+
+- Katalog paket platform-wide dikelola Super Admin; harga per periode disimpan sebagai integer Rupiah.
+- Subscription memiliki status `trial`, `active`, `past_due`, `cancelled`, dan `expired`, serta flag `grandfathered`.
+- Command `subscriptions:generate-invoices` dijalankan harian pada `01:00 Asia/Jakarta` dengan `withoutOverlapping()`. Untuk subscription non-grandfathered yang trial/periode berakhir, command membuat satu invoice untuk periode tersebut dan menandai subscription `past_due`.
+- Invoice menyimpan snapshot nama paket dan nominal, periode, jatuh tempo, status `unpaid`/`pending_verification`/`paid`/`rejected`, serta catatan penolakan. Unique constraint `(subscription_id, period_start)` mencegah invoice ganda walaupun scheduler dijalankan dua kali.
+- Tenant mengirim bukti transfer melalui `/subscription`; hanya owner/admin tenant yang boleh mengunggah, dan nominal selalu diambil dari database.
+- Super Admin memverifikasi di `/platform/invoices`; bukti ditandai `paid` atau `rejected` dengan alasan, audit platform `tenant_id = null`, dan pencegahan approval ganda.
+- Pembayaran subscription disimpan di `subscription_payments`, terpisah dari tabel `payments` POS, dan tidak memengaruhi omzet/laporan penjualan.
+
+### 7.3 Dashboard platform (Phase 2)
+
+- `/platform` memuat ringkasan MRR, pendapatan, jumlah tenant, status subscription, dan invoice pending.
+- Halaman paket, tenant, dan invoice tersedia hanya untuk Super Admin.
+- Status tenant dapat diubah; tenant `suspended`/`inactive` tetap dapat mengakses pengaturan akun dan halaman langganan, tetapi tidak memakai area POS atau mengubah data bisnis.
+
+Belum termasuk fase ini: payment gateway otomatis, prorata, upgrade/downgrade paket di tengah periode, denda, dan notifikasi email tagihan.
+
+## 8. Asumsi yang perlu dikonfirmasi
 
 Dokumen menggunakan asumsi berikut sampai pemilik mengonfirmasi:
 1. Satu meja hanya memiliki satu order aktif.
@@ -297,9 +360,10 @@ Dokumen menggunakan asumsi berikut sampai pemilik mengonfirmasi:
 4. Tambah item diperbolehkan selama dine-in masih Open.
 5. Pajak, biaya layanan, dan diskon manual nonaktif secara default.
 6. QRIS/transfer diverifikasi manual oleh kasir pada MVP.
-7. Satu lokasi rumah makan pada MVP.
+7. Satu lokasi rumah makan per tenant pada MVP; beberapa tenant dapat memakai platform yang sama.
 8. Transaksi membutuhkan koneksi internet dan tidak dapat diselesaikan offline.
 9. Satu order menggunakan satu metode pembayaran pada MVP.
 10. Kasir perlu membuka shift sebelum mencatat transaksi; validasi kebijakan ini dengan pemilik. Implementasi Phase 5 belum mewajibkannya—order tanpa shift aktif tetap dicatat dengan `shift_id = null`.
+11. Tenant suspended/inactive masih boleh mengubah profil dan password akunnya serta mengirim bukti pembayaran di `/subscription`, tetapi tidak boleh memakai area POS atau mengubah data bisnis. Pengecualian `/subscription` diperlukan agar tenant dapat memulihkan akses. Konfirmasi jika kebijaksanaan yang lebih ketat diinginkan.
 
 Perbarui dokumen jika jawaban pemilik berbeda. Jangan diam-diam mengubah perilaku aplikasi.

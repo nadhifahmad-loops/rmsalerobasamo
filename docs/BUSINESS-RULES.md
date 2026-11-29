@@ -91,7 +91,7 @@ Status meja dihitung dari order aktif. Hindari menyimpan status meja sebagai sum
 7. Backend memeriksa status order sebelum menerima pembayaran.
 8. Order `PAID` atau `VOIDED` tidak dapat dibayar lagi.
 9. Pembayaran, perubahan order ke `PAID`, pencatatan paid_at, dan pembebasan meja dilakukan atomic.
-10. Gunakan idempotency key unik untuk mencegah request pembayaran berulang.
+10. Gunakan idempotency key unik untuk mencegah request pembayaran berulang. Key bersifat global: tidak boleh dipakai ulang oleh order lain, termasuk order tenant lain.
 11. Simpan pengguna yang memproses pembayaran dan waktu pembayarannya.
 12. Cetak ulang struk tidak membuat payment baru.
 13. Refund/void setelah Paid belum menjadi alur kasir biasa MVP; jika diperlukan, harus dibuat sebagai proses koreksi terotorisasi dengan audit trail, bukan menghapus payment.
@@ -149,7 +149,47 @@ Audit minimal untuk:
 
 Audit log mencatat actor, action, entity, entity ID, timestamp, dan metadata yang aman. Jangan log password, token, atau informasi sensitif.
 
-## 11. Asumsi untuk dikonfirmasi
+## 11. Aturan langganan, trial, dan billing platform
+
+### 11.1 Registrasi dan tenant
+
+1. Registrasi publik hanya boleh dibuat oleh tamu dan wajib memilih paket yang aktif.
+2. Satu registrasi harus membuat tenant, `business_settings`, akun owner dengan role `owner`, dan subscription `trial` dalam satu database transaction. Kegagalan salah satu langkah menggulung semuanya.
+3. `username` dan `email` unik secara global; login tetap satu langkah tanpa pemilih tenant.
+4. `business_settings.business_name` diambil dari nama usaha saat registrasi, bukan dari `APP_NAME`.
+5. Tenant lama `rm-salero-basamo-jati` berstatus `active` dan `grandfathered`: tidak punya countdown trial dan tidak ditagih otomatis.
+6. Tenant `suspended`/`inactive` ditolak dari area POS dan perubahan data bisnis, tetapi tetap boleh mengakses `/settings/profile`, `/settings/password`, `/settings/appearance`, dan `/subscription`.
+
+### 11.2 Trial dan periode langganan
+
+1. Trial berlaku satu bulan kalender sejak registrasi; `trial_ends_at` dihitung oleh backend.
+2. Jika tenant membayar saat trial masih berjalan, periode langganan baru mulai ketika trial berakhir. Sisa trial tidak hangus dan tidak ada periode gratis tambahan.
+3. Pembayaran yang disetujui hanya mengaktifkan langganan untuk periode yang tercantum pada invoice; tidak boleh memperpanjang periode di luar invoice.
+4. Subscription `active` memiliki `current_period_start` dan `current_period_end`. Status `past_due` dipakai saat periode/invoice belum terselesaikan, `cancelled` dan `expired` untuk kondisi akhir.
+
+### 11.3 Paket dan invoice
+
+1. Harga paket disimpan sebagai integer Rupiah per `interval_months` dan menjadi sumber kebenaran nominal tagihan.
+2. Katalog paket platform-wide dikelola oleh Super Admin. Perubahan paket tidak boleh mengubah invoice maupun subscription lama; invoice menyimpan snapshot `plan_name` dan `amount`.
+3. Invoice pertama dibuat otomatis setelah trial/periode berakhir; tidak ada invoice sebelum saat tersebut.
+4. Generator `subscriptions:generate-invoices` berjalan harian pada `01:00 Asia/Jakarta` dengan `withoutOverlapping()` dan melewati subscription `grandfathered`.
+5. Satu subscription hanya boleh memiliki satu invoice per `period_start`. Constraint unique `(subscription_id, period_start)` mengikat aturan ini di database.
+6. Pembuatan invoice menandai subscription `past_due` bila status sebelumnya masih `trial` atau `active`.
+7. Status invoice: `unpaid`, `pending_verification`, `paid`, dan `rejected`. Alasan penolakan wajib disimpan saat invoice ditolak.
+
+### 11.4 Bukti pembayaran dan verifikasi
+
+1. Pembayaran subscription wajib memakai transfer manual dan mengunggah bukti; tidak ada verifikasi otomatis.
+2. Hanya owner/admin tenant yang boleh mengunggah bukti untuk invoice milik tenantnya. Invoice tenant lain harus terasa tidak ada (404) dan tidak boleh ditulis.
+3. Nominal pembayaran diambil backend dari `subscription_invoices.amount`; nilai yang dikirim browser diabaikan.
+4. Mengunggah bukti mengubah status pembayaran menjadi `pending` dan invoice menjadi `pending_verification`.
+5. Super Admin dapat menyetujui atau menolak pembayaran `pending`. Pembayaran yang sudah `paid` tidak boleh disetujui ulang; pembayaran yang sudah `rejected` tidak boleh ditolak ulang.
+6. Penolakan mencatat alasan, verifier, dan waktu, lalu mengubah invoice menjadi `rejected`. Tenant boleh mengirim bukti baru; pembayaran lama tetap tersimpan sebagai histori.
+7. Persetujuan dan penolakan ditulis di `audit_logs` dengan `tenant_id = null` melalui `AuditLog::recordPlatform()`; akun tenant tidak boleh menulis audit platform.
+8. Pembayaran subscription disimpan di `subscription_payments`, terpisah dari `payments` POS, dan tidak pernah masuk omzet maupun laporan penjualan tenant.
+9. `MRR` platform = jumlah `subscription_plans.price` untuk subscription berstatus `active`. `Pendapatan` platform = jumlah `subscription_payments.amount` berstatus `paid`. Keduanya tidak mencampur status lain.
+
+## 12. Asumsi untuk dikonfirmasi
 
 - Apakah order dine-in boleh dibatalkan oleh kasir atau hanya admin/owner?
 - Apakah kasir wajib membuka shift sebelum membuat order? (Implementasi saat ini: tidak wajib; order tetap dibuat tanpa `shift_id` bila tidak ada shift aktif.)
@@ -158,3 +198,7 @@ Audit log mencatat actor, action, entity, entity ID, timestamp, dan metadata yan
 - Apakah harga item yang sudah masuk Open Order tetap mengikuti harga saat ditambahkan? Default dokumen: ya.
 - Bagaimana SOP verifikasi QRIS/transfer?
 - Apakah ada pengeluaran kas yang perlu masuk rekonsiliasi shift?
+- Apakah tenant perlu opsi upgrade/downgrade paket di tengah periode dengan prorata? (Implementasi Phase 2: belum tersedia.)
+- Apakah invoice harus dikirim lewat email/WhatsApp otomatis? (Implementasi Phase 2: tenant melihat tagihan di `/subscription`.)
+- Apakah tenant `inactive` boleh tetap mengirim bukti pembayaran? (Implementasi Phase 2: boleh, seperti `suspended`.)
+- Apakah denda keterlambatan atau pemutusan otomatis diperlukan? (Implementasi Phase 2: tidak ada; status tenant diubah manual oleh Super Admin.)

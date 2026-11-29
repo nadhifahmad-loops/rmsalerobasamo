@@ -2,6 +2,9 @@
 
 namespace App\Http\Requests\Orders;
 
+use App\Support\TenantContext;
+use Illuminate\Validation\Rule;
+
 class AddOrderItemRequest extends OrderRequest
 {
     /**
@@ -10,8 +13,16 @@ class AddOrderItemRequest extends OrderRequest
     public function rules(): array
     {
         return [
-            'product_id' => ['required', 'integer', 'exists:products,id'],
-            'product_variant_id' => ['required', 'integer', 'exists:product_variants,id'],
+            'product_id' => [
+                'required',
+                'integer',
+                Rule::exists('products', 'id')->where('tenant_id', app(TenantContext::class)->requireId()),
+            ],
+            'product_variant_id' => [
+                'required',
+                'integer',
+                Rule::exists('product_variants', 'id')->where('tenant_id', app(TenantContext::class)->requireId()),
+            ],
             'quantity' => $this->quantityRules(),
             'notes' => $this->notesRules(),
         ];

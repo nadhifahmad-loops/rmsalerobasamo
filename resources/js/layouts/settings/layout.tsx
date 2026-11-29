@@ -8,15 +8,15 @@ import { Link } from '@inertiajs/react';
 const sidebarNavItems: NavItem[] = [
     {
         title: 'Profil',
-        url: '/settings/profile',
+        url: route('profile.edit'),
     },
     {
         title: 'Kata sandi',
-        url: '/settings/password',
+        url: route('password.edit'),
     },
     {
         title: 'Tampilan',
-        url: '/settings/appearance',
+        url: route('appearance'),
     },
 ];
 

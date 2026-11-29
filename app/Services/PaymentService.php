@@ -58,8 +58,9 @@ final class PaymentService
             $lockedOrder = Order::query()->whereKey($order->id)->lockForUpdate()->firstOrFail();
 
             // Idempotency diperiksa setelah lock order agar retry tidak melihat
-            // status lama dan tetap mengembalikan payment yang sama.
-            $existing = Payment::query()->where('idempotency_key', $idempotencyKey)->first();
+            // status lama dan tetap mengembalikan payment yang sama. Lookup
+            // sengaja global karena key tidak boleh dipakai order lain.
+            $existing = Payment::findByIdempotencyKey($idempotencyKey);
 
             if ($existing !== null) {
                 if ($existing->order_id !== $lockedOrder->id) {

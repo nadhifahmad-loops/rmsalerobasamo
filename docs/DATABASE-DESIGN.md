@@ -14,15 +14,45 @@
 - Gunakan `created_at` dan `updated_at` sesuai kebutuhan.
 - Jangan hard-delete data yang telah menjadi bagian histori transaksi.
 - Snapshot item dan label meja harus disimpan agar histori tidak berubah karena master data.
+- Database dan schema bersifat shared untuk seluruh tenant; isolasi dilakukan lewat kolom `tenant_id`, scope Eloquent, dan konteks tenant di server.
+- Semua query tabel milik tenant harus fail-closed: tanpa konteks tenant, query/create ditolak.
+- `users` dan `audit_logs` boleh memiliki `tenant_id = null` untuk akun/aksi platform; tabel bisnis lainnya wajib memiliki tenant.
+- FK `tenant_id` memakai `RESTRICT` agar tenant tidak terhapus saat masih ada histori. Migration `2026_11_27_000005` melepas dan memasang kembali FK sebelum/sesudah `change()` agar portabel di MySQL.
+- Backfill tenant legacy mengasumsikan database sebelum Phase 1 hanya berisi satu usaha; bila tidak, pemetaan per usaha harus dilakukan sebelum migration dijalankan.
 
 ## 2. Entitas dan kolom utama
+
+### tenants
+
+- `id`
+- `name`
+- `slug` (unique)
+- `business_type` nullable
+- `owner_user_id` nullable FK users
+- `email`, `phone`, `address`, `logo_path` nullable
+- `status` (`active`, `suspended`, `inactive`)
+- `timezone`, `currency`
+- `created_at`, `updated_at`
+
+Tenant awal hasil migrasi data lama memakai slug `rm-salero-basamo-jati` dan berstatus `active` (grandfathered).
+
+### platform_admins
+
+- `id`
+- `user_id` unique FK users
+- `role` (default `super_admin`)
+- `created_by` nullable FK users
+- `created_at`, `updated_at`
+
+Super Admin adalah akun platform tanpa tenant, terpisah dari role `owner` di dalam tenant.
 
 ### users
 
 - `id`
+- `tenant_id` nullable FK tenants (null hanya untuk akun platform)
 - `name`
-- `username` (unique)
-- `email` (nullable, unique jika diisi)
+- `username` (unique global)
+- `email` (nullable, unique global jika diisi)
 - `password`
 - `role_id`
 - `is_active`
@@ -49,6 +79,8 @@ Gunakan fasilitas autentikasi Laravel dan jangan menyimpan password asli.
 - unique pair (`role_id`, `permission_id`)
 
 Untuk MVP, policy/gate Laravel dapat dimulai dengan tiga role, tetapi permission granular lebih mudah dikembangkan bila tindakan sensitif memerlukannya.
+
+Seluruh tabel bisnis di bawah ini (`categories`, `products`, `product_variants`, `dining_tables`, `shifts`, `orders`, `order_items`, `payments`, `subscriptions`, `subscription_invoices`, `subscription_payments`) memiliki `tenant_id` NOT NULL FK `tenants`. Unique constraint yang sebelumnya global kini diskop per tenant. `subscription_plans` adalah katalog platform-wide dan sengaja tidak memiliki `tenant_id`.
 
 ### categories
 
@@ -187,34 +219,110 @@ Snapshot diperlukan agar nama/harga transaksi lama tidak berubah ketika master p
 MVP menggunakan satu pembayaran penuh per order. Tambahkan unique constraint pada `order_id` bila kebijakan satu payment per order dikunci. Jika ada rencana multi-payment, jangan pasang constraint itu; implementasikan agregasi payment dan status order dengan benar.
 
 Catatan implementasi Phase 4:
-- Kebijakan satu payment per order dikunci, sehingga `order_id`, `payment_number`, dan `idempotency_key` memiliki unique constraint.
+- Kebijakan satu payment per order dikunci: `order_id` dan `payment_number` unique per tenant, sedangkan `idempotency_key` tetap unique global sesuai `BUSINESS-RULES.md` §6.10.
+- Migration `2026_11_27_000004` melepas FK `order_id` dan `tenant_id` sebelum mengganti index unique, lalu memasangnya kembali. Di MySQL, composite unique `(tenant_id, order_id)` juga menjadi index pendukung FK `tenant_id`, sehingga `down()` harus melepas FK tersebut pada `payments`, `orders`, `dining_tables`, dan `categories` sebelum drop index. Index biasa `payments(order_id)` disiapkan agar FK `order_id` tetap memiliki index pendukung.
 - `amount` dihitung backend dari `order_items` dan `orders.total`; browser tidak mengirim nominal final.
 - `received_amount` dan `change_amount` hanya diisi untuk `CASH`; metode lain menyimpan `received_amount = null`.
 - Payment, `orders.status = PAID`, dan `paid_at` ditulis dalam satu transaction dengan lock pada baris order.
 - Receipt dibaca dari `order_items` snapshot dan payment tersimpan; cetak ulang tidak membuat payment.
-- `business_settings` belum dibuat pada Phase 4, sehingga nama usaha di struk memakai `APP_NAME`.
+- Tabel `business_settings` dibuat pada Phase 1 fondasi multi-tenant. Pemakaiannya sebagai sumber nama usaha di struk akan disambungkan pada fase berikutnya.
 
 ### business_settings
 
-Untuk MVP satu lokasi, simpan konfigurasi usaha dalam satu record atau struktur key/value tervalidasi:
+Konfigurasi usaha disimpan satu record per tenant:
 
 - `id`
+- `tenant_id` unique FK tenants
 - `business_name`
 - `address` nullable
 - `phone` nullable
 - `logo_path` nullable
 - `receipt_footer` nullable
 - `tax_enabled`
-- `tax_configuration` (JSON/kolom terstruktur sesuai kebutuhan; jangan menyimpan formula bebas yang dieksekusi)
+- `tax_rate` (unsigned integer, basis poin)
 - `service_charge_enabled`
-- `service_charge_configuration`
+- `service_charge_rate` (unsigned integer, basis poin)
 - `created_at`, `updated_at`
 
+Model `BusinessSetting` memakai scope `BelongsToTenant`; `tenant_id` tidak boleh masuk lewat mass assignment.
+
 Batasi perubahan konfigurasi finansial berdasarkan permission dan audit. Jangan mengaktifkan pajak/biaya layanan tanpa keputusan pemilik.
+
+### subscription_plans
+
+Katalog paket bersifat platform-wide, tanpa `tenant_id`:
+
+- `id`
+- `name` (unique)
+- `code` (unique, huruf kecil/angka/strip)
+- `description` nullable
+- `price` BIGINT UNSIGNED — nominal Rupiah per periode
+- `interval_months` (default 1, 1–24)
+- `is_active` (default true)
+- `sort_order` (default 0)
+- `created_at`, `updated_at`
+
+Diinput dan dikelola Super Admin. Harga paket adalah sumber kebenaran nominal invoice baru, tetapi bukan sumber kebenaran invoice lama yang sudah menyimpan snapshot.
+
+### subscriptions
+
+Satu record per tenant (`tenant_id` unique):
+
+- `id`
+- `tenant_id` unique FK tenants (`RESTRICT`)
+- `plan_id` FK subscription_plans (`RESTRICT`)
+- `status` (`trial`, `active`, `past_due`, `cancelled`, `expired`; default `trial`)
+- `trial_ends_at` nullable
+- `current_period_start`, `current_period_end` nullable
+- `grandfathered` (default false)
+- `cancelled_at` nullable
+- `created_at`, `updated_at`
+- Index: `(status, current_period_end)`, `(status, trial_ends_at)`
+
+Tenant lama memakai `grandfathered = true` dan tidak diproses generator invoice. `current_period_*` diisi dari invoice yang disetujui, bukan dari periode baru gratis.
+
+### subscription_invoices
+
+- `id`
+- `tenant_id` FK tenants (`RESTRICT`)
+- `subscription_id` FK subscriptions (`RESTRICT`)
+- `plan_id` FK subscription_plans (`RESTRICT`)
+- `invoice_number` unique
+- `plan_name` — snapshot nama paket
+- `amount` BIGINT UNSIGNED — snapshot nominal
+- `period_start`, `period_end`, `due_at` (dateTime)
+- `status` (`unpaid`, `pending_verification`, `paid`, `rejected`; default `unpaid`)
+- `rejection_note` nullable
+- `created_at`, `updated_at`
+- Unique `(subscription_id, period_start)`; index `(tenant_id, status)`
+
+Unique komposit mencegah dua invoice untuk periode yang sama walaupun scheduler dijalankan ulang. Snapshot menjaga histori tetap benar saat paket diperbarui.
+
+### subscription_payments
+
+Terpisah dari tabel `payments` POS; tidak menyimpan `order_id`:
+
+- `id`
+- `tenant_id` FK tenants (`RESTRICT`)
+- `invoice_id` FK subscription_invoices (`RESTRICT`)
+- `payment_number` unique
+- `amount` BIGINT UNSIGNED — selalu diisi backend dari `subscription_invoices.amount`
+- `payment_method` (default `TRANSFER`)
+- `proof_path` — path relatif bukti transfer pada disk `public`
+- `note` nullable
+- `status` (`pending`, `paid`, `rejected`; default `pending`)
+- `submitted_at`, `verified_at` nullable
+- `verified_by` nullable FK users (`NULL ON DELETE`)
+- `rejection_reason` nullable
+- `created_at`, `updated_at`
+- Index: `(tenant_id, status)`, `(invoice_id, status)`
+
+Bukti dibatasi oleh `SubscriptionProofRequest` (JPG/PNG/WebP, maksimal 5 MB) dan disimpan dengan nama unik. Pembayaran yang ditolak tetap dipertahankan sebagai histori; pengiriman ulang membuat baris baru.
 
 ### audit_logs
 
 - `id`
+- `tenant_id` nullable FK tenants (null untuk aksi platform)
 - `user_id` nullable FK users
 - `action`
 - `entity_type`
@@ -223,13 +331,24 @@ Batasi perubahan konfigurasi finansial berdasarkan permission dan audit. Jangan 
 - `ip_address` nullable sesuai kebijakan privasi
 - `created_at`
 
-Jangan simpan password, token, atau rahasia lain di audit log.
+Jangan simpan password, token, atau rahasia lain di audit log. Audit aksi Super Admin ditulis eksplisit dengan `tenant_id = null` melalui `AuditLog::recordPlatform()` dan tetap tidak terlihat oleh query tenant.
 
 ## 3. Relasi utama
 
 ```mermaid
 erDiagram
+    TENANTS ||--o{ USERS : owns
+    TENANTS ||--o{ BUSINESS_SETTINGS : configures
+    TENANTS ||--o{ AUDIT_LOGS : records
     ROLES ||--o{ USERS : assigns
+    USERS ||--o| PLATFORM_ADMINS : promoted_to
+    SUBSCRIPTION_PLANS ||--o{ SUBSCRIPTIONS : subscribed_by
+    TENANTS ||--o| SUBSCRIPTIONS : has
+    SUBSCRIPTIONS ||--o{ SUBSCRIPTION_INVOICES : billed_by
+    SUBSCRIPTION_PLANS ||--o{ SUBSCRIPTION_INVOICES : priced_by
+    SUBSCRIPTION_INVOICES ||--o{ SUBSCRIPTION_PAYMENTS : settled_by
+    USERS ||--o{ SUBSCRIPTION_PAYMENTS : verifies
+    TENANTS ||--o{ CATEGORIES : owns
     CATEGORIES ||--o{ PRODUCTS : groups
     PRODUCTS ||--|{ PRODUCT_VARIANTS : offers
     USERS ||--o{ SHIFTS : opens
@@ -252,16 +371,22 @@ Diagram menunjukkan relasi konseptual. FK pada histori item boleh memakai strate
 - `users.email` unique jika digunakan.
 - `products(category_id, is_active, is_available)` untuk katalog.
 - `product_variants(product_id, is_active, is_available)`.
-- `dining_tables.table_number` unique.
-- `orders.order_number` unique.
+- `categories(tenant_id, name)` unique.
+- `dining_tables(tenant_id, table_number)` unique.
+- `orders(tenant_id, order_number)` unique.
 - `orders(status, created_at)`.
 - `orders(status, paid_at)` untuk laporan.
 - `orders(cashier_id, created_at)`.
 - `orders(shift_id, status)`.
 - `order_items(order_id)`.
 - `order_items(product_id, product_variant_id)`.
-- `payments(order_id)`.
-- `payments(idempotency_key)` unique.
+- `payments(tenant_id, order_id)` unique (satu payment per order per tenant).
+- `payments(tenant_id, payment_number)` unique.
+- `payments.idempotency_key` unique global.
+- `subscriptions.tenant_id` unique; `subscriptions(status, current_period_end)`, `subscriptions(status, trial_ends_at)`.
+- `subscription_invoices(subscription_id, period_start)` unique; `subscription_invoices(tenant_id, status)`.
+- `subscription_payments(tenant_id, status)`, `subscription_payments(invoice_id, status)`.
+- `subscription_plans.name` unique; `subscription_plans.code` unique.
 - `audit_logs(entity_type, entity_id, created_at)`.
 
 Tinjau query aktual dengan EXPLAIN sebelum menambah indeks secara berlebihan.
@@ -305,6 +430,14 @@ Jika salah satu langkah gagal, rollback seluruh perubahan. Request ulang dengan 
 - Open/Awaiting Payment/Voided tidak dihitung omzet.
 
 Catatan implementasi Phase 5: laporan dan export CSV tidak menambah tabel agregat. Angka dihitung dari `orders`, `payments`, `order_items`, dan `shifts` pada saat request. Riwayat memakai filter `view=active|history`; `history` hanya menampilkan `PAID` dan `VOIDED`, sedangkan `active` menampilkan `OPEN` dan `AWAITING_PAYMENT`.
+
+Catatan implementasi Phase 2:
+
+- Migration `2026_11_28_000001_create_subscription_billing_tables.php` membuat keempat tabel langganan. `down()` menghapus `subscription_payments` → `subscription_invoices` → `subscriptions` → `subscription_plans` sesuai urutan dependensi FK.
+- Tabel langganan mengikuti scope `BelongsToTenant` yang sama dengan tabel bisnis lain; kode platform wajib memakai `withoutGlobalScope('tenant')` secara eksplisit.
+- `subscription_plans` sengaja tanpa tenant scope karena katalog bersifat global.
+- Payment POS (`payments`) dan payment langganan (`subscription_payments`) tidak di-join dalam query omzet; keduanya memakai `payment_number` yang berbeda dan tabel terpisah.
+- Verifikasi up → down → up migration berhasil pada SQLite isolat. Smoke MySQL belum dijalankan karena client `mysql` tidak tersedia.
 
 ## 8. Hal yang belum dikunci
 

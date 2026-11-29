@@ -12,7 +12,7 @@ import { Head, Link, router } from '@inertiajs/react';
 import { Pencil, Plus, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 
-const breadcrumbs: BreadcrumbItem[] = [{ title: 'Produk', href: '/products' }];
+const breadcrumbs: BreadcrumbItem[] = [{ title: 'Produk', href: route('products.index') }];
 
 const statusOptions = [
     { value: 'active', label: 'Tersedia' },
@@ -50,7 +50,7 @@ export default function Products({ products, categories, filters }: ProductsProp
         }
 
         setProcessing(true);
-        router.delete(`/products/${deleting.id}`, {
+        router.delete(route('products.destroy', deleting.id), {
             preserveScroll: true,
             onFinish: () => {
                 setProcessing(false);
@@ -70,7 +70,7 @@ export default function Products({ products, categories, filters }: ProductsProp
                         <p className="text-muted-foreground mt-1 text-sm">Kelola menu, variasi, harga, dan ketersediaan.</p>
                     </div>
                     <Button asChild>
-                        <Link href="/products/create">
+                        <Link href={route('products.create')}>
                             <Plus aria-hidden="true" />
                             Tambah produk
                         </Link>
@@ -79,7 +79,7 @@ export default function Products({ products, categories, filters }: ProductsProp
 
                 <FlashMessage />
 
-                <CatalogFilters url="/products" categories={categories} filters={filters} statuses={statusOptions} />
+                <CatalogFilters url={route('products.index')} categories={categories} filters={filters} statuses={statusOptions} />
 
                 {products.data.length === 0 ? (
                     <div className="rounded-xl border border-dashed p-10 text-center">
@@ -103,7 +103,7 @@ export default function Products({ products, categories, filters }: ProductsProp
 
                                 <div className="flex flex-wrap gap-2">
                                     <Button asChild variant="outline" size="sm">
-                                        <Link href={`/products/${product.id}/edit`}>
+                                        <Link href={route('products.edit', product.id)}>
                                             <Pencil aria-hidden="true" />
                                             Edit
                                         </Link>

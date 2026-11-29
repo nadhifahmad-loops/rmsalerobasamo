@@ -11,7 +11,7 @@ import type { OrderRow, OrdersPageProps } from '@/types/orders';
 import { Head, Link } from '@inertiajs/react';
 import { Armchair, ClipboardList, ReceiptText, ShoppingBag, Wallet } from 'lucide-react';
 
-const breadcrumbs: BreadcrumbItem[] = [{ title: 'Pesanan', href: '/orders' }];
+const breadcrumbs: BreadcrumbItem[] = [{ title: 'Pesanan', href: route('orders.index') }];
 
 const paymentLabels: Record<string, string> = {
     CASH: 'Tunai',
@@ -45,11 +45,11 @@ function OrderCard({ order, showPayment }: { order: OrderRow; showPayment: boole
                 <span className="font-semibold whitespace-nowrap">{formatRupiah(order.total)}</span>
                 <div className="flex flex-wrap items-center gap-2">
                     <Button asChild variant="outline" size="sm">
-                        <Link href={`/orders/${order.id}`}>Detail</Link>
+                        <Link href={route('orders.show', order.id)}>Detail</Link>
                     </Button>
                     {order.status === 'PAID' && (
                         <Button asChild variant="outline" size="sm">
-                            <Link href={`/orders/${order.id}/receipt`} aria-label={`Lihat struk ${order.order_number}`}>
+                            <Link href={route('orders.receipt', order.id)} aria-label={`Lihat struk ${order.order_number}`}>
                                 <ReceiptText aria-hidden="true" />
                                 <span className="hidden sm:inline">Struk</span>
                             </Link>
@@ -78,19 +78,19 @@ export default function OrdersIndex({ orders, view, filters, options, activeShif
                     </div>
                     <div className="flex flex-wrap gap-2">
                         <Button asChild variant="outline" size="sm">
-                            <Link href="/tables">
+                            <Link href={route('tables.index')}>
                                 <Armchair aria-hidden="true" />
                                 Meja
                             </Link>
                         </Button>
                         <Button asChild size="sm">
-                            <Link href="/takeaway">
+                            <Link href={route('takeaway.index')}>
                                 <ShoppingBag aria-hidden="true" />
                                 Takeaway
                             </Link>
                         </Button>
                         <Button asChild variant="outline" size="sm">
-                            <Link href="/shifts">
+                            <Link href={route('shifts.index')}>
                                 <Wallet aria-hidden="true" />
                                 Shift
                             </Link>
@@ -103,7 +103,7 @@ export default function OrdersIndex({ orders, view, filters, options, activeShif
                 {!activeShift && (
                     <div className="border-warning/50 bg-warning/5 rounded-xl border p-3 text-sm">
                         Belum ada shift aktif untuk akun ini.{' '}
-                        <Link href="/shifts" className="font-medium underline">
+                        <Link href={route('shifts.index')} className="font-medium underline">
                             Buka shift
                         </Link>
                         {'.'}
@@ -123,7 +123,7 @@ export default function OrdersIndex({ orders, view, filters, options, activeShif
                         </p>
                         {!isHistory && (
                             <Button asChild size="sm" className="mt-4">
-                                <Link href="/takeaway">Buat pesanan takeaway</Link>
+                                <Link href={route('takeaway.index')}>Buat pesanan takeaway</Link>
                             </Button>
                         )}
                     </div>

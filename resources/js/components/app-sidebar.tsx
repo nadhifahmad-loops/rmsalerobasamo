@@ -3,53 +3,66 @@ import { NavUser } from '@/components/nav-user';
 import { Sidebar, SidebarContent, SidebarFooter, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem } from '@/components/ui/sidebar';
 import { type NavItem, type SharedData } from '@/types';
 import { Link, usePage } from '@inertiajs/react';
-import { Armchair, BarChart3, BookOpen, ClipboardList, History, LayoutGrid, Settings, ShoppingBag, UtensilsCrossed, Wallet } from 'lucide-react';
+import {
+    Armchair,
+    BarChart3,
+    BookOpen,
+    ClipboardList,
+    CreditCard,
+    History,
+    LayoutGrid,
+    Settings,
+    ShoppingBag,
+    UtensilsCrossed,
+    Wallet,
+} from 'lucide-react';
 import AppLogo from './app-logo';
 
 export function AppSidebar() {
-    const user = usePage<SharedData>().props.auth.user;
+    const { props } = usePage<SharedData>();
+    const user = props.auth.user;
 
     const mainNavItems: NavItem[] = [
         {
             title: 'Beranda',
-            url: '/dashboard',
+            url: route('dashboard'),
             icon: LayoutGrid,
         },
         {
             title: 'Meja',
-            url: '/tables',
+            url: route('tables.index'),
             icon: Armchair,
         },
         {
             title: 'Pesanan',
-            url: '/orders',
+            url: route('orders.index'),
             icon: ClipboardList,
         },
         {
             title: 'Takeaway',
-            url: '/takeaway',
+            url: route('takeaway.index'),
             icon: ShoppingBag,
         },
         {
             title: 'Riwayat',
-            url: '/orders?view=history',
+            url: route('orders.index', { view: 'history' }),
             icon: History,
         },
         {
             title: 'Shift',
-            url: '/shifts',
+            url: route('shifts.index'),
             icon: Wallet,
         },
         {
             title: 'Katalog',
-            url: '/catalog',
+            url: route('catalog.index'),
             icon: BookOpen,
         },
         ...(user?.permissions['manage-catalog']
             ? [
                   {
                       title: 'Menu & Kategori',
-                      url: '/products',
+                      url: route('products.index'),
                       icon: UtensilsCrossed,
                   },
               ]
@@ -58,16 +71,30 @@ export function AppSidebar() {
             ? [
                   {
                       title: 'Laporan',
-                      url: '/reports',
+                      url: route('reports.index'),
                       icon: BarChart3,
                   },
               ]
             : []),
         {
+            title: 'Langganan',
+            url: route('subscription.index'),
+            icon: CreditCard,
+        },
+        {
             title: 'Pengaturan',
-            url: '/settings/profile',
+            url: route('profile.edit'),
             icon: Settings,
         },
+        ...(user && props.is_platform_admin
+            ? [
+                  {
+                      title: 'Platform',
+                      url: route('platform.dashboard'),
+                      icon: BarChart3,
+                  },
+              ]
+            : []),
     ];
 
     return (
@@ -76,7 +103,7 @@ export function AppSidebar() {
                 <SidebarMenu>
                     <SidebarMenuItem>
                         <SidebarMenuButton size="lg" asChild>
-                            <Link href="/dashboard" prefetch>
+                            <Link href={route('dashboard')} prefetch>
                                 <AppLogo />
                             </Link>
                         </SidebarMenuButton>

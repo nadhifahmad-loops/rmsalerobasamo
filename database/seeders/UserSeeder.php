@@ -4,6 +4,7 @@ namespace Database\Seeders;
 
 use App\Models\Role;
 use App\Models\User;
+use App\Support\TenantContext;
 use Illuminate\Database\Seeder;
 use RuntimeException;
 
@@ -17,6 +18,10 @@ class UserSeeder extends Seeder
             );
 
             return;
+        }
+
+        if (app(TenantContext::class)->id() === null) {
+            $this->call(TenantSeeder::class);
         }
 
         foreach (config('pos.user_seed_accounts', []) as $account) {
@@ -36,6 +41,7 @@ class UserSeeder extends Seeder
                     'username' => $account['username'],
                 ],
                 [
+                    'tenant_id' => app(TenantContext::class)->requireId(),
                     'name' => $account['name'],
                     'email' => $account['email'],
                     'password' => $password,

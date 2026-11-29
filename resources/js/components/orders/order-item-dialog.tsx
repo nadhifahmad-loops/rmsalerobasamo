@@ -26,7 +26,7 @@ export function OrderItemDialog({ open, onOpenChange, orderId, item }: OrderItem
     const submit = (event: FormEvent<HTMLFormElement>) => {
         event.preventDefault();
 
-        form.put(`/orders/${orderId}/items/${item.id}`, {
+        form.put(route('orders.items.update', [orderId, item.id]), {
             preserveScroll: true,
             onSuccess: () => onOpenChange(false),
         });

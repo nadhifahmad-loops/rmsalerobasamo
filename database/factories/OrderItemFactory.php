@@ -6,6 +6,7 @@ use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\Product;
 use App\Models\ProductVariant;
+use App\Support\TenantContext;
 use Illuminate\Database\Eloquent\Factories\Factory;
 
 /**
@@ -25,6 +26,7 @@ class OrderItemFactory extends Factory
         ]);
 
         return [
+            'tenant_id' => app(TenantContext::class)->requireId(),
             'order_id' => Order::factory(),
             'product_id' => $product->id,
             'product_variant_id' => $variant->id,

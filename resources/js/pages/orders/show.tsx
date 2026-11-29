@@ -15,7 +15,7 @@ import { ArrowLeft, ReceiptText } from 'lucide-react';
 import { useState } from 'react';
 
 const breadcrumbs: BreadcrumbItem[] = [
-    { title: 'Pesanan', href: '/orders' },
+    { title: 'Pesanan', href: route('orders.index') },
     { title: 'Detail', href: '#' },
 ];
 
@@ -26,7 +26,7 @@ export default function OrderShow({ order, products, categories, filters, produc
     const markAwaitingPayment = () => {
         setMarkingWaiting(true);
         router.post(
-            `/orders/${order.id}/awaiting-payment`,
+            route('orders.awaiting-payment', order.id),
             {},
             {
                 preserveScroll: true,
@@ -57,17 +57,17 @@ export default function OrderShow({ order, products, categories, filters, produc
                     <div className="flex flex-wrap items-center gap-2">
                         <OrderStatusLabel status={order.status} />
                         <Button asChild variant="outline" size="sm">
-                            <Link href="/tables">
+                            <Link href={route('tables.index')}>
                                 <ArrowLeft aria-hidden="true" />
                                 Meja
                             </Link>
                         </Button>
                         <Button asChild variant="outline" size="sm">
-                            <Link href="/orders">Daftar pesanan</Link>
+                            <Link href={route('orders.index')}>Daftar pesanan</Link>
                         </Button>
                         {order.status === 'PAID' && (
                             <Button asChild variant="outline" size="sm">
-                                <Link href={`/orders/${order.id}/receipt`}>
+                                <Link href={route('orders.receipt', order.id)}>
                                     <ReceiptText aria-hidden="true" />
                                     Lihat struk
                                 </Link>
@@ -95,7 +95,7 @@ export default function OrderShow({ order, products, categories, filters, produc
                                     </Button>
                                 )}
                                 <Button asChild>
-                                    <Link href={`/orders/${order.id}/checkout`}>Checkout</Link>
+                                    <Link href={route('orders.checkout', order.id)}>Checkout</Link>
                                 </Button>
                             </div>
                         )}
@@ -109,11 +109,11 @@ export default function OrderShow({ order, products, categories, filters, produc
                     </div>
                     {order.status === 'PAID' ? (
                         <Button asChild variant="outline" size="sm">
-                            <Link href={`/orders/${order.id}/receipt`}>Lihat struk</Link>
+                            <Link href={route('orders.receipt', order.id)}>Lihat struk</Link>
                         </Button>
                     ) : canEdit && hasItems ? (
                         <Button asChild size="sm">
-                            <Link href={`/orders/${order.id}/checkout`}>Checkout</Link>
+                            <Link href={route('orders.checkout', order.id)}>Checkout</Link>
                         </Button>
                     ) : (
                         <Button asChild variant="outline" size="sm">

@@ -42,6 +42,9 @@ Modul awal:
 6. Shifts.
 7. Reports.
 8. Audit & Settings (profil usaha, pengaturan struk, pajak/biaya sesuai kebijakan).
+9. Tenancy & Registration (tenant, konteks tenant, registrasi trial, isolasi data).
+10. Subscription & Billing (paket, subscription, invoice, bukti transfer, verifikasi).
+11. Platform Administration (dashboard, kelola paket/tenant, verifikasi invoice).
 
 Setiap modul sebaiknya memiliki controller/request/policy/action/model/test sesuai kebutuhan. Jangan memaksakan struktur folder yang kompleks bila konvensi Laravel sudah cukup.
 
@@ -104,6 +107,10 @@ Nama route dan payload final mengikuti konvensi proyek, tetapi proses bisnis min
 | List history | Riwayat order | Filter, pagination, authorization |
 | Report sales | Laporan | Paid only, filter timezone konsisten |
 | Open/close shift | Rekonsiliasi kas | Lock dan validasi shift aktif |
+| Register tenant | Buat tenant + owner + trial | Atomic, username/email unik global, wajib pilih paket |
+| Generate invoices | Tagih periode yang berakhir | Sekali per periode, lewati grandfathered, idempoten |
+| Upload bukti bayar | Kirim bukti transfer subscription | Owner/admin tenant, nominal dari DB, hanya invoice sendiri |
+| Verify payment | Setujui/tolak bukti | Super Admin, audit `tenant_id = null`, tanpa approval ganda |
 
 Semua endpoint mutasi harus memerlukan autentikasi dan authorization. Request dari browser tidak boleh menentukan harga final, paid status, cashier ID, atau permission.
 
@@ -250,3 +257,50 @@ Sebelum merge/release:
 - `CatalogService` mengelola lifecycle file: upload baru sebelum update DB; rollback menghapus file baru; file lama dihapus setelah transaksi berhasil. Kegagalan penghapusan file lama dicatat di log, bukan ditelan.
 - Soft delete dan penonaktifan produk tidak menghapus file gambar.
 - Snapshot `order_items` tidak menyimpan gambar. Thumbnail Open Order dan takeaway berasal dari master produk aktif; riwayat Paid sengaja tidak memakai thumbnail agar histori tidak berubah saat master gambar diganti.
+
+## 17. Catatan implementasi Phase 1 — fondasi multi-tenant
+
+- Database dan schema tetap shared. Isolasi memakai `tenant_id` pada tabel bisnis, global scope `BelongsToTenant`, dan `TenantContext` berbentuk singleton yang fail-closed bila konteks kosong.
+- `User` sengaja tidak memakai global scope tenant karena autentikasi harus mencari username/email sebelum tenant resolution. Daftar user internal memakai `scopeForCurrentTenant()`.
+- Middleware: `tenant` (`ResolveTenant`) mengambil tenant dari user login, `tenant.active` (`EnsureActiveTenant`) menolak area POS untuk akun platform/tenant nonaktif, dan `platform` (`EnsurePlatformAdmin`) membatasi area Super Admin. Urutan prioritas: `auth` → `tenant` → `tenant.active` → `SubstituteBindings` → `authorize`, sehingga route model binding turut terisolasi.
+- Super Admin bukan role owner. Akun platform harus `tenant_id = null` dan terdaftar di `platform_admins` dengan role `super_admin`.
+- Unique constraint kategori, meja, nomor order, `order_id`, dan `payment_number` diskop per tenant. `users.username`, `users.email`, dan `payments.idempotency_key` tetap unik global; idempotency mengikuti `BUSINESS-RULES.md` §6.10.
+- `tenant_id` tidak masuk ke `$fillable` model tenant-owned. Guard `BelongsToTenant` berlaku saat `create` dan `update` agar baris tidak dipindah lintas tenant.
+- `BusinessSetting` memakai scope tenant yang sama dengan tabel bisnis lain; `TenantSeeder` menetapkan konteks sebelum membuat record pengaturan.
+- Audit aksi platform memakai `AuditLog::recordPlatform()` yang menulis `tenant_id = null` di luar konteks tenant. Penulisan ini eksplisit dan diuji; query tenant tetap tidak melihatnya.
+- Join di `ReportService`, `ShiftService`, dan `DemoTransactionSeeder` ditambah `whereColumn` tenant agar relasi tidak bisa mencocokkan baris tenant lain walaupun primary key global unik. Lock user di `OrderService`/`ShiftService` juga memakai `forCurrentTenant()`.
+- Asumsi kebijakan yang dicatat: halaman pengaturan akun (`/settings/profile`, `/settings/password`, `/settings/appearance`) tetap dapat diakses oleh akun tenant suspended karena tidak mengubah data bisnis/transaksi. Seluruh area POS dan operasional tetap ditolak oleh `tenant.active`.
+- Migration FK `tenant_id` melepas constraint sebelum `change()` dan memasangnya kembali dengan `RESTRICT` agar dapat dijalankan di MySQL tanpa kehilangan referensi. Backfill legacy mengasumsikan satu usaha sebelum Phase 1.
+- Tenant lama `rm-salero-basamo-jati` dipetakan sebagai tenant `active` + grandfathered: tidak ada countdown trial dan tidak ada tagihan otomatis pada fondasi ini.
+- Belum ada plan, subscription, invoice, pembayaran subscription, registrasi publik, atau dashboard `/platform` pada Phase 1; semuanya menjadi fase berikutnya.
+
+## 18. Catatan implementasi Phase 2 — langganan dan billing platform
+
+### Route dan controller
+
+- `GET/POST /register` — `RegisteredUserController` + `RegisterRequest`; hanya tamu, memakai `RegistrationService`.
+- `GET /subscription`, `POST /subscription/invoices/{invoice}/proof` — `Subscription\SubscriptionController` + `SubscriptionProofRequest`. Route ini sengaja tidak memakai middleware `tenant.active` agar tenant suspended tetap dapat membayar dan memulihkan akses.
+- `/platform` — `Platform\{Dashboard,Plan,Tenant,Invoice}Controller` dengan middleware `platform`. Semua FormRequest platform juga men-duplikasi cek `platform_admins` sebagai defense in depth.
+- Approval/reject memakai `SubscriptionBillingService`, berjalan tanpa `TenantContext` agar `AuditLog::recordPlatform()` menerima konteks platform.
+
+### Service dan aturan implementasi
+
+- `RegistrationService::register()` membuat `Tenant`, `BusinessSetting`, `User` owner + role, dan `Subscription` trial dalam satu `DB::transaction()`. Kegagalan karena unique constraint melempar `QueryException` dan menggulung seluruh baris; konteks tenant dikembalikan di `finally`.
+- `SubscriptionBillingService` memusatkan generate invoice, upload bukti, approve, dan reject. Nominal selalu dibaca dari database. Approve/reject memakai lock baris dan menolak transisi status yang tidak sah.
+- `SubscriptionsGenerateInvoicesCommand` dijadwalkan harian `01:00 Asia/Jakarta` dengan `withoutOverlapping()` di `routes/console.php`. Generator memakai `trial_ends_at` sebagai `period_start` bila dijalankan sebelum trial benar-benar habis dan mengandalkan unique `(subscription_id, period_start)` untuk idempotensi.
+- Model langganan memakai `BelongsToTenant` kecuali `SubscriptionPlan`. `SubscriptionInvoice::payments()` secara eksplisit memakai foreign key `invoice_id`.
+- `config/pos/billing.php` memuat batas dan ukuran bukti pembayaran; validasi mengikuti konfigurasi tersebut.
+
+### Frontend
+
+- Halaman baru: `auth/register`, `subscription/index`, `platform/dashboard`, `platform/plans`, `platform/tenants`, `platform/tenants/show`, `platform/invoices`, `platform/invoices/show`.
+- Komponen bersama: `platform/plan-form`, `subscription/proof-upload-form`, `platform/status-badge`, `platform/format-date`, dan tipe `types/platform.ts`.
+- Layout `layouts/platform/layout.tsx` menyediakan navigasi platform terpisah. Navigasi tenant ditambahkan di `app-sidebar.tsx` dan `mobile-bottom-nav.tsx`; `is_platform_admin` dibagikan lewat `types/index.ts`.
+- Seluruh URL internal frontend memakai helper `route()`; yang tersisa hanyalah asset statis `/images/...`.
+
+### Pengujian dan verifikasi
+
+- Test baru: `tests/Feature/Subscription/RegistrationTest.php`, `SubscriptionBillingTest.php`, dan `tests/Feature/Platform/PlatformBillingTest.php`.
+- Cakupan negatif: username/email duplikat tanpa tenant tersisa, rollback registrasi, invoice lintas tenant tidak terlihat, bukti lintas tenant 404, kasir ditolak upload, nominal form diabaikan, tenant suspended tetap bisa bayar tetapi tidak masuk POS, approval ganda ditolak, reject lalu resubmit, duplicate invoice dicegah, grandfathered tidak ditagih, MRR/pendapatan hanya dari status yang ditentukan, owner/akun platform tanpa `platform_admins` ditolak dari `/platform`.
+- Bug yang ditemukan dan diperbaiki saat menulis test: foreign key relasi `SubscriptionInvoice::payments()` salah, fake image test bergantung ekstensi GD, `active_order_id` null belum dinarrowing di `route()`, dan import `Link` tidak terpakai.
+- Migration diverifikasi `up` → `down` → `up` pada SQLite isolat. MySQL smoke belum dijalankan karena client tidak tersedia; risiko tetap terbuka untuk deployment produksi.

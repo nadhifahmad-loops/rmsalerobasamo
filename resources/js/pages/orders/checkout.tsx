@@ -11,7 +11,7 @@ import { Head, Link } from '@inertiajs/react';
 import { ArrowLeft } from 'lucide-react';
 
 const breadcrumbs: BreadcrumbItem[] = [
-    { title: 'Pesanan', href: '/orders' },
+    { title: 'Pesanan', href: route('orders.index') },
     { title: 'Checkout', href: '#' },
 ];
 
@@ -31,7 +31,7 @@ export default function Checkout({ order, paymentMethods, maxReceivedAmount }: C
                     <div className="flex flex-wrap items-center gap-2">
                         <OrderStatusLabel status={order.status} />
                         <Button asChild variant="outline" size="sm">
-                            <Link href={`/orders/${order.id}`}>
+                            <Link href={route('orders.show', order.id)}>
                                 <ArrowLeft aria-hidden="true" />
                                 Kembali ke pesanan
                             </Link>
@@ -49,7 +49,7 @@ export default function Checkout({ order, paymentMethods, maxReceivedAmount }: C
                             <Alert>
                                 <AlertDescription>
                                     Pesanan belum memiliki item.{' '}
-                                    <Link href={`/orders/${order.id}`} className="underline underline-offset-2">
+                                    <Link href={route('orders.show', order.id)} className="underline underline-offset-2">
                                         Tambahkan item terlebih dahulu.
                                     </Link>
                                 </AlertDescription>

@@ -264,7 +264,7 @@ final class OrderService
      */
     private function activeShiftIdFor(int $cashierId): ?int
     {
-        User::query()->whereKey($cashierId)->lockForUpdate()->firstOrFail();
+        User::query()->forCurrentTenant()->whereKey($cashierId)->lockForUpdate()->firstOrFail();
 
         return Shift::query()
             ->where('cashier_id', $cashierId)

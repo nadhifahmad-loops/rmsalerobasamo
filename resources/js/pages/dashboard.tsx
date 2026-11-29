@@ -7,7 +7,7 @@ import { BarChart3, ClipboardList, History, ShoppingBag, Wallet } from 'lucide-r
 const breadcrumbs: BreadcrumbItem[] = [
     {
         title: 'Beranda',
-        href: '/dashboard',
+        href: route('dashboard'),
     },
 ];
 
@@ -59,38 +59,41 @@ export default function Dashboard() {
 
                 <div className="flex flex-wrap gap-2">
                     <Button asChild size="sm">
-                        <Link href="/tables">Lihat meja</Link>
+                        <Link href={route('tables.index')}>Lihat meja</Link>
                     </Button>
                     <Button asChild variant="outline" size="sm">
-                        <Link href="/orders">
+                        <Link href={route('orders.index')}>
                             <ClipboardList aria-hidden="true" />
                             Pesanan aktif
                         </Link>
                     </Button>
                     <Button asChild variant="outline" size="sm">
-                        <Link href="/takeaway">
+                        <Link href={route('takeaway.index')}>
                             <ShoppingBag aria-hidden="true" />
                             Takeaway
                         </Link>
                     </Button>
                     <Button asChild variant="outline" size="sm">
-                        <Link href="/orders?view=history">
+                        <Link href={route('orders.index', { view: 'history' })}>
                             <History aria-hidden="true" />
                             Riwayat
                         </Link>
                     </Button>
                     <Button asChild variant="outline" size="sm">
-                        <Link href="/shifts">
+                        <Link href={route('shifts.index')}>
                             <Wallet aria-hidden="true" />
                             Shift
                         </Link>
                     </Button>
                     <Button asChild variant="outline" size="sm">
-                        <Link href="/catalog">Buka katalog menu</Link>
+                        <Link href={route('catalog.index')}>Buka katalog menu</Link>
+                    </Button>
+                    <Button asChild variant="outline" size="sm">
+                        <Link href={route('subscription.index')}>Langganan & tagihan</Link>
                     </Button>
                     {user?.permissions['view-reports'] && (
                         <Button asChild variant="outline" size="sm">
-                            <Link href="/reports">
+                            <Link href={route('reports.index')}>
                                 <BarChart3 aria-hidden="true" />
                                 Laporan
                             </Link>
@@ -98,7 +101,12 @@ export default function Dashboard() {
                     )}
                     {user?.permissions['manage-catalog'] && (
                         <Button asChild variant="outline" size="sm">
-                            <Link href="/products">Kelola menu & kategori</Link>
+                            <Link href={route('products.index')}>Kelola menu & kategori</Link>
+                        </Button>
+                    )}
+                    {usePage<SharedData>().props.is_platform_admin && (
+                        <Button asChild variant="outline" size="sm">
+                            <Link href={route('platform.dashboard')}>Dashboard platform</Link>
                         </Button>
                     )}
                 </div>

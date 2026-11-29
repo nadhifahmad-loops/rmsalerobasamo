@@ -23,7 +23,7 @@ export function OrderNotesForm({ order, canEdit }: OrderNotesFormProps) {
 
     const submit = (event: FormEvent<HTMLFormElement>) => {
         event.preventDefault();
-        form.put(`/orders/${order.id}/notes`, { preserveScroll: true });
+        form.put(route('orders.notes.update', order.id), { preserveScroll: true });
     };
 
     return (

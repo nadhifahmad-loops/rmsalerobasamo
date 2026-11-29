@@ -3,6 +3,7 @@
 namespace App\Http\Requests\Catalog;
 
 use App\Models\Category;
+use App\Support\TenantContext;
 use Illuminate\Validation\Rule;
 
 class UpdateCategoryRequest extends CatalogRequest
@@ -16,7 +17,9 @@ class UpdateCategoryRequest extends CatalogRequest
         $category = $this->route('category');
 
         return [
-            'name' => ['required', 'string', 'max:100', Rule::unique('categories', 'name')->ignore($category->id)],
+            'name' => ['required', 'string', 'max:100', Rule::unique('categories', 'name')
+                ->where('tenant_id', app(TenantContext::class)->requireId())
+                ->ignore($category->id)],
             'sort_order' => ['sometimes', 'integer', 'min:0', 'max:9999'],
             'is_active' => ['sometimes', 'boolean'],
         ];

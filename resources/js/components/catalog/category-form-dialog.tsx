@@ -26,7 +26,7 @@ export function CategoryFormDialog({ open, onOpenChange, category }: CategoryFor
         event.preventDefault();
 
         if (isEditing && category) {
-            form.put(`/categories/${category.id}`, {
+            form.put(route('categories.update', category.id), {
                 preserveScroll: true,
                 onSuccess: () => onOpenChange(false),
             });
@@ -34,7 +34,7 @@ export function CategoryFormDialog({ open, onOpenChange, category }: CategoryFor
             return;
         }
 
-        form.post('/categories', {
+        form.post(route('categories.store'), {
             preserveScroll: true,
             onSuccess: () => {
                 form.reset();

@@ -5,12 +5,17 @@ namespace Database\Seeders;
 use App\Models\Category;
 use App\Models\Product;
 use App\Models\ProductVariant;
+use App\Support\TenantContext;
 use Illuminate\Database\Seeder;
 
 class CatalogSeeder extends Seeder
 {
     public function run(): void
     {
+        if (app(TenantContext::class)->id() === null) {
+            $this->call(TenantSeeder::class);
+        }
+
         $rows = <<<'DATA'
 Nasi & Makanan Utama|Nasi Putih|porsi|Nasi putih hangat, pendamping lauk Padang.|Reguler:5000,Large:8000
 Nasi & Makanan Utama|Nasi Rendang|porsi|Nasi dengan rendang daging dan sambal hijau.|Reguler:28000,Pedas:29000,Extra Daging:38000

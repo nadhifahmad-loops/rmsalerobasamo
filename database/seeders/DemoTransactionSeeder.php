@@ -11,6 +11,7 @@ use App\Models\Product;
 use App\Models\ProductVariant;
 use App\Models\Shift;
 use App\Models\User;
+use App\Support\TenantContext;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Facades\DB;
@@ -24,13 +25,18 @@ class DemoTransactionSeeder extends Seeder
             throw new RuntimeException('DemoTransactionSeeder tidak boleh dijalankan di production.');
         }
 
-        $cashier = User::whereHas('role', fn ($q) => $q->where('name', 'kasir'))->firstOrFail();
-        $admin = User::whereHas('role', fn ($q) => $q->where('name', 'admin'))->firstOrFail();
-        $owner = User::whereHas('role', fn ($q) => $q->where('name', 'owner'))->firstOrFail();
+        if (app(TenantContext::class)->id() === null) {
+            $this->call(TenantSeeder::class);
+        }
+
+        $cashier = User::query()->forCurrentTenant()->whereHas('role', fn ($q) => $q->where('name', 'kasir'))->firstOrFail();
+        $admin = User::query()->forCurrentTenant()->whereHas('role', fn ($q) => $q->where('name', 'admin'))->firstOrFail();
+        $owner = User::query()->forCurrentTenant()->whereHas('role', fn ($q) => $q->where('name', 'owner'))->firstOrFail();
 
         $products = Product::query()->get()->keyBy('name');
         $variants = ProductVariant::query()
             ->join('products', 'products.id', '=', 'product_variants.product_id')
+            ->whereColumn('product_variants.tenant_id', 'products.tenant_id')
             ->select('product_variants.*', 'products.name as product_name')
             ->get()
             ->keyBy(fn (ProductVariant $v): string => $v->product_name.'|'.$v->name);
@@ -180,6 +186,7 @@ DATA;
 
             $cashTotals = Payment::query()
                 ->join('orders', 'orders.id', '=', 'payments.order_id')
+                ->whereColumn('payments.tenant_id', 'orders.tenant_id')
                 ->whereIn('orders.shift_id', [$shifts['A']->id, $shifts['B']->id])
                 ->where('orders.status', Order::STATUS_PAID)
                 ->where('payments.status', Payment::STATUS_PAID)

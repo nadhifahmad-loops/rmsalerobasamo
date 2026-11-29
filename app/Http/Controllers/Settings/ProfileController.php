@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Settings;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Settings\ProfileUpdateRequest;
 use App\Models\AuditLog;
+use App\Support\TenantContext;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
@@ -34,9 +35,13 @@ class ProfileController extends Controller
             $changed = array_keys($user->getDirty());
             $user->save();
 
-            AuditLog::record('user.profile_updated', 'user', $user->id, [
-                'changed_fields' => $changed,
-            ]);
+            $metadata = ['changed_fields' => $changed];
+
+            if (app(TenantContext::class)->id() === null) {
+                AuditLog::recordPlatform('user.profile_updated', 'user', $user->id, $metadata);
+            } else {
+                AuditLog::record('user.profile_updated', 'user', $user->id, $metadata);
+            }
         }
 
         return to_route('profile.edit');

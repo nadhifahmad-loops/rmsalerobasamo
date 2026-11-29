@@ -8,8 +8,8 @@ import { Head, useForm } from '@inertiajs/react';
 import type { FormEvent } from 'react';
 
 const breadcrumbs: BreadcrumbItem[] = [
-    { title: 'Pesanan', href: '/orders' },
-    { title: 'Takeaway', href: '/takeaway' },
+    { title: 'Pesanan', href: route('orders.index') },
+    { title: 'Takeaway', href: route('takeaway.index') },
 ];
 
 const MAX_QUANTITY = 100;
@@ -71,7 +71,7 @@ export default function TakeawayIndex({ products, categories, filters, activeShi
 
     const submit = (event: FormEvent<HTMLFormElement>) => {
         event.preventDefault();
-        form.post('/takeaway', { preserveScroll: true });
+        form.post(route('takeaway.store'), { preserveScroll: true });
     };
 
     return (
@@ -93,7 +93,7 @@ export default function TakeawayIndex({ products, categories, filters, activeShi
                 )}
 
                 <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[minmax(0,1fr)_360px] xl:grid-cols-[minmax(0,1fr)_400px]">
-                    <ProductGrid url="/takeaway" products={products} categories={categories} filters={filters} onAdd={addItem} />
+                    <ProductGrid url={route('takeaway.index')} products={products} categories={categories} filters={filters} onAdd={addItem} />
 
                     <aside className="lg:sticky lg:top-4">
                         <TakeawayCart

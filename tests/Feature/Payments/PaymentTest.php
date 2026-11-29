@@ -6,8 +6,13 @@ use App\Models\OrderItem;
 use App\Models\Payment;
 use App\Models\Product;
 use App\Models\ProductVariant;
+use App\Models\Tenant;
 use App\Models\User;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Tests\Concerns\WithTenantContext;
+
+uses(WithTenantContext::class);
 
 function makePayableOrder(int $unitPrice = 25_000, int $quantity = 2): Order
 {
@@ -205,6 +210,33 @@ it('idempotency key yang dipakai order lain ditolak', function () {
 
     expect(Payment::count())->toBe(1)
         ->and($second->fresh()->status)->toBe(Order::STATUS_OPEN);
+});
+
+it('idempotency key tidak dapat dipakai ulang oleh tenant lain', function () {
+    $admin = User::factory()->admin()->create();
+    $first = makePayableOrder();
+    $key = Str::uuid()->toString();
+
+    $this->actingAs($admin)
+        ->post(route('orders.pay', $first), cashPayload(['idempotency_key' => $key]))
+        ->assertRedirect();
+
+    $other = Tenant::factory()->create();
+    $foreign = $this->withTenant($other, function (): array {
+        $otherAdmin = User::factory()->admin()->create();
+
+        return [
+            'admin' => $otherAdmin,
+            'order' => makePayableOrder(),
+        ];
+    });
+
+    $this->actingAs($foreign['admin'])
+        ->post(route('orders.pay', $foreign['order']), cashPayload(['idempotency_key' => $key]))
+        ->assertSessionHasErrors('idempotency_key');
+
+    expect(DB::table('payments')->count())->toBe(1)
+        ->and($foreign['order']->fresh()?->status)->toBe(Order::STATUS_OPEN);
 });
 
 it('unique constraint mencegah dua payment untuk satu order dan rollback tetap bersih', function () {

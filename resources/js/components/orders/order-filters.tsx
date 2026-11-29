@@ -25,7 +25,7 @@ export function OrderFilters({ filters, options }: OrderFiltersProps) {
         const next = { ...filters, ...overrides, search };
 
         router.get(
-            '/orders',
+            route('orders.index'),
             {
                 view: next.view,
                 search: next.search || undefined,
@@ -47,7 +47,7 @@ export function OrderFilters({ filters, options }: OrderFiltersProps) {
 
     const reset = () => {
         setSearch('');
-        router.get('/orders', { view: filters.view }, { preserveState: true, preserveScroll: true, replace: true });
+        router.get(route('orders.index'), { view: filters.view }, { preserveState: true, preserveScroll: true, replace: true });
     };
 
     const isHistory = filters.view === 'history';

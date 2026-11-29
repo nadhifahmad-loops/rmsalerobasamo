@@ -49,7 +49,7 @@ export function PaymentForm({ order, methods, maxReceivedAmount }: PaymentFormPr
     const submit = (event: React.FormEvent<HTMLFormElement>) => {
         event.preventDefault();
 
-        form.post(`/orders/${order.id}/pay`, {
+        form.post(route('orders.pay', order.id), {
             preserveScroll: true,
         });
     };

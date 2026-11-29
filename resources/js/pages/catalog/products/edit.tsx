@@ -15,8 +15,8 @@ import { ArrowLeft, Pencil, Plus, Trash2 } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 
 const breadcrumbs: BreadcrumbItem[] = [
-    { title: 'Produk', href: '/products' },
-    { title: 'Edit produk', href: '/products' },
+    { title: 'Produk', href: route('products.index') },
+    { title: 'Edit produk', href: route('products.index') },
 ];
 
 interface EditProductProps {
@@ -48,7 +48,7 @@ export default function EditProduct({ product, categories }: EditProductProps) {
         // PHP hanya mengisi $_FILES untuk POST. Method spoof tetap memakai route PUT
         // di backend sambil mengirim berkas melalui multipart/form-data.
         form.transform((data) => ({ ...data, _method: 'PUT' }));
-        form.post(`/products/${product.id}`, {
+        form.post(route('products.update', product.id), {
             preserveScroll: true,
             forceFormData: true,
             onSuccess: () => form.reset('image', 'remove_image'),
@@ -61,7 +61,7 @@ export default function EditProduct({ product, categories }: EditProductProps) {
         }
 
         setProcessing(true);
-        router.delete(`/products/${product.id}/variants/${deletingVariant.id}`, {
+        router.delete(route('products.variants.destroy', [product.id, deletingVariant.id]), {
             preserveScroll: true,
             onFinish: () => {
                 setProcessing(false);
@@ -81,7 +81,7 @@ export default function EditProduct({ product, categories }: EditProductProps) {
                         <p className="text-muted-foreground mt-1 text-sm">{product.name}</p>
                     </div>
                     <Button asChild variant="ghost" size="sm">
-                        <Link href="/products">
+                        <Link href={route('products.index')}>
                             <ArrowLeft aria-hidden="true" />
                             Kembali ke produk
                         </Link>

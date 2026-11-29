@@ -1,5 +1,6 @@
 <?php
 
+use App\Models\SubscriptionPlan;
 use App\Models\User;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Str;
@@ -133,9 +134,18 @@ it('menolak logout untuk tamu', function () {
     $this->post('/logout')->assertRedirect('/login');
 });
 
-it('tidak menyediakan route registrasi publik', function () {
-    $this->get('/register')->assertNotFound();
-    $this->post('/register', [])->assertNotFound();
+it('menyediakan halaman registrasi publik untuk tamu', function () {
+    SubscriptionPlan::query()->create([
+        'name' => 'Paket Uji',
+        'code' => 'paket-uji',
+        'price' => 100000,
+    ]);
+
+    $this->get(route('register'))
+        ->assertOk()
+        ->assertInertia(fn ($page) => $page
+            ->component('auth/register')
+            ->has('plans', 1));
 });
 
 it('tidak menyediakan route reset password', function () {

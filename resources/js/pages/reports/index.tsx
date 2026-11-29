@@ -11,21 +11,21 @@ import { Head, Link, router } from '@inertiajs/react';
 import { Download } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 
-const breadcrumbs: BreadcrumbItem[] = [{ title: 'Laporan', href: '/reports' }];
+const breadcrumbs: BreadcrumbItem[] = [{ title: 'Laporan', href: route('reports.index') }];
 
 function historyUrl(from: string, to: string, method?: string): string {
-    const params = new URLSearchParams({ view: 'history' });
+    const params: Record<string, string> = { view: 'history' };
     if (from) {
-        params.set('from', from);
+        params.from = from;
     }
     if (to) {
-        params.set('to', to);
+        params.to = to;
     }
     if (method) {
-        params.set('payment_method', method);
+        params.payment_method = method;
     }
 
-    return `/orders?${params.toString()}`;
+    return route('orders.index', params);
 }
 
 function EmptyRow({ message, colSpan = 4 }: { message: string; colSpan?: number }) {
@@ -49,10 +49,14 @@ export default function ReportsIndex({ report }: ReportsPageProps) {
 
     const submit = (event: FormEvent<HTMLFormElement>) => {
         event.preventDefault();
-        router.get('/reports', { from: from || undefined, to: to || undefined }, { preserveState: true, preserveScroll: true, replace: true });
+        router.get(
+            route('reports.index'),
+            { from: from || undefined, to: to || undefined },
+            { preserveState: true, preserveScroll: true, replace: true },
+        );
     };
 
-    const exportUrl = `/reports/export?${new URLSearchParams({ from: report.period.from, to: report.period.to }).toString()}`;
+    const exportUrl = route('reports.export', { from: report.period.from, to: report.period.to });
 
     return (
         <AppLayout breadcrumbs={breadcrumbs}>
@@ -98,7 +102,7 @@ export default function ReportsIndex({ report }: ReportsPageProps) {
                             onClick={() => {
                                 setFrom('');
                                 setTo('');
-                                router.get('/reports', {}, { preserveState: true, preserveScroll: true, replace: true });
+                                router.get(route('reports.index'), {}, { preserveState: true, preserveScroll: true, replace: true });
                             }}
                         >
                             Hari ini
@@ -197,7 +201,7 @@ export default function ReportsIndex({ report }: ReportsPageProps) {
                 <section className="flex flex-col gap-3">
                     <div className="flex items-center justify-between gap-3">
                         <h2 className="font-semibold">Rekap shift ({report.shift_count})</h2>
-                        <Link href="/shifts" className="text-primary text-xs underline">
+                        <Link href={route('shifts.index')} className="text-primary text-xs underline">
                             Buka shift
                         </Link>
                     </div>

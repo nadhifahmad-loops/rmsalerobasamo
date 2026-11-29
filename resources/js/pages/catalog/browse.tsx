@@ -7,7 +7,7 @@ import type { BreadcrumbItem } from '@/types';
 import type { Category, CatalogFilters as Filters, Paginated, Product } from '@/types/catalog';
 import { Head } from '@inertiajs/react';
 
-const breadcrumbs: BreadcrumbItem[] = [{ title: 'Katalog', href: '/catalog' }];
+const breadcrumbs: BreadcrumbItem[] = [{ title: 'Katalog', href: route('catalog.index') }];
 
 interface BrowseProps {
     products: Paginated<Product>;
@@ -26,7 +26,7 @@ export default function Browse({ products, categories, filters }: BrowseProps) {
                     <p className="text-muted-foreground mt-1 text-sm">Menu yang tersedia untuk dipesan. Harga mengikuti data master terbaru.</p>
                 </div>
 
-                <CatalogFilters url="/catalog" categories={categories} filters={filters} />
+                <CatalogFilters url={route('catalog.index')} categories={categories} filters={filters} />
 
                 {products.data.length === 0 ? (
                     <div className="rounded-xl border border-dashed p-10 text-center">

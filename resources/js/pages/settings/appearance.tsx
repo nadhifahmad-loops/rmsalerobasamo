@@ -10,7 +10,7 @@ import SettingsLayout from '@/layouts/settings/layout';
 const breadcrumbs: BreadcrumbItem[] = [
     {
         title: 'Tampilan',
-        href: '/settings/appearance',
+        href: route('appearance'),
     },
 ];
 

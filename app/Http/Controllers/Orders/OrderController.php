@@ -133,7 +133,7 @@ final class OrderController extends Controller
                 'status' => $input['status'] ?? '',
             ],
             'options' => [
-                'cashiers' => User::query()->whereHas('orders')->orderBy('name')->get(['id', 'name']),
+                'cashiers' => User::query()->forCurrentTenant()->whereHas('orders')->orderBy('name')->get(['id', 'name']),
                 'statuses' => [
                     ['value' => Order::STATUS_OPEN, 'label' => 'Open'],
                     ['value' => Order::STATUS_AWAITING_PAYMENT, 'label' => 'Menunggu bayar'],

@@ -11,7 +11,7 @@ import { Head, router } from '@inertiajs/react';
 import { Pencil, Plus, Power, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 
-const breadcrumbs: BreadcrumbItem[] = [{ title: 'Kategori', href: '/categories' }];
+const breadcrumbs: BreadcrumbItem[] = [{ title: 'Kategori', href: route('categories.index') }];
 
 type CategoryRow = Category & { products_count: number };
 
@@ -27,7 +27,7 @@ export default function Categories({ categories }: CategoriesProps) {
 
     const toggleStatus = (category: Category) => {
         router.put(
-            `/categories/${category.id}`,
+            route('categories.update', category.id),
             { name: category.name, sort_order: category.sort_order, is_active: !category.is_active },
             { preserveScroll: true },
         );
@@ -39,7 +39,7 @@ export default function Categories({ categories }: CategoriesProps) {
         }
 
         setProcessing(true);
-        router.delete(`/categories/${deleting.id}`, {
+        router.delete(route('categories.destroy', deleting.id), {
             preserveScroll: true,
             onFinish: () => {
                 setProcessing(false);

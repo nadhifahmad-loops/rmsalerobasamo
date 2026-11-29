@@ -35,7 +35,7 @@ final class ShiftService
 
         $shift = DB::transaction(function () use ($cashierId, $openingCash): Shift {
             // Serialisasi dengan pembukaan shift lain dan pembuatan order.
-            User::query()->whereKey($cashierId)->lockForUpdate()->firstOrFail();
+            User::query()->forCurrentTenant()->whereKey($cashierId)->lockForUpdate()->firstOrFail();
 
             if (Shift::query()->where('cashier_id', $cashierId)->open()->exists()) {
                 throw ValidationException::withMessages([
@@ -71,7 +71,7 @@ final class ShiftService
 
         $closed = DB::transaction(function () use ($shift, $actualCash, $actorId): Shift {
             // Kunci user agar order baru tidak sempat memakai shift yang sedang ditutup.
-            User::query()->whereKey($shift->cashier_id)->lockForUpdate()->firstOrFail();
+            User::query()->forCurrentTenant()->whereKey($shift->cashier_id)->lockForUpdate()->firstOrFail();
             $locked = Shift::query()->whereKey($shift->id)->lockForUpdate()->firstOrFail();
 
             if ($locked->status === Shift::STATUS_CLOSED) {
@@ -116,6 +116,7 @@ final class ShiftService
     {
         $cashPayments = Payment::query()
             ->join('orders', 'orders.id', '=', 'payments.order_id')
+            ->whereColumn('payments.tenant_id', 'orders.tenant_id')
             ->where('orders.shift_id', $shift->id)
             ->where('orders.status', Order::STATUS_PAID)
             ->where('payments.status', Payment::STATUS_PAID)

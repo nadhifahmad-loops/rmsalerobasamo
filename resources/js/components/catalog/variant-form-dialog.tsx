@@ -30,7 +30,7 @@ export function VariantFormDialog({ open, onOpenChange, productId, variant }: Va
         form.transform((data) => ({ ...data, price: Number(data.price) }));
 
         if (isEditing && variant) {
-            form.put(`/products/${productId}/variants/${variant.id}`, {
+            form.put(route('products.variants.update', [productId, variant.id]), {
                 preserveScroll: true,
                 onSuccess: () => onOpenChange(false),
             });
@@ -38,7 +38,7 @@ export function VariantFormDialog({ open, onOpenChange, productId, variant }: Va
             return;
         }
 
-        form.post(`/products/${productId}/variants`, {
+        form.post(route('products.variants.store', productId), {
             preserveScroll: true,
             onSuccess: () => {
                 form.reset();

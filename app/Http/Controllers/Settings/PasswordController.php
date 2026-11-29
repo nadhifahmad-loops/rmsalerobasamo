@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Settings;
 
 use App\Http\Controllers\Controller;
 use App\Models\AuditLog;
+use App\Support\TenantContext;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
@@ -37,7 +38,11 @@ class PasswordController extends Controller
             'password' => Hash::make($validated['password']),
         ]);
 
-        AuditLog::record('user.password_changed', 'user', $request->user()->id);
+        if (app(TenantContext::class)->id() === null) {
+            AuditLog::recordPlatform('user.password_changed', 'user', $request->user()->id);
+        } else {
+            AuditLog::record('user.password_changed', 'user', $request->user()->id);
+        }
 
         return to_route('password.edit')->with('status', 'password-updated');
     }

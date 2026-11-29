@@ -33,6 +33,7 @@ class AuthServiceProvider extends ServiceProvider
             'view-reports' => ['admin', 'owner'],
             'manage-settings' => ['admin', 'owner'],
             'void-paid' => ['admin', 'owner'],
+            'manage-subscription' => ['admin', 'owner'],
         ];
 
         foreach ($permissions as $ability => $roles) {

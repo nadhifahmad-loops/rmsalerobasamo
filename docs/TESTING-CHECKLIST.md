@@ -296,3 +296,82 @@ Perintah dan hasil yang dijalankan:
 - `DemoDataSeeder` sekarang memanggil `DemoProductImageSeeder`, sehingga setup dummy baru otomatis mendapat foto tanpa perintah terpisah.
 
 Catatan: dummy SVG sengaja dibuat oleh seeder dan ditulis langsung ke disk `public`. File ini bukan hasil upload pengguna, jadi tidak melalui validasi MIME upload JPG/PNG/WebP. Tidak ada data transaksi yang diubah oleh seeder gambar ini.
+
+## 19. Verifikasi fondasi multi-tenant Phase 1
+
+Perintah dan hasil yang dijalankan:
+
+- Migrasi SQLite isolat `C:\Users\LENOVO\AppData\Local\Temp\opencode\tenant-phase1-remediation.sqlite`: `php artisan migrate --force --no-ansi` — ke-5 migration tenant **DONE**, termasuk FK dilepas/dipasang ulang sebelum `change()`.
+- `php artisan migrate:rollback --step=5 --force --no-ansi` — ke-5 migration tenant **DONE**.
+- `php artisan db:seed --class=TenantSeeder --force --no-ansi` pada SQLite isolat `tenant-phase1-seed-check.sqlite` — **sukses**, `BusinessSetting` tetap terbaca dalam konteks tenant.
+- Smoke MySQL tidak dijalankan pada verifikasi awal Phase 1 karena client `mysql` tidak tersedia; perubahan FK sengaja dibuat portabel dan diverifikasi lewat SQLite isolat. Eksekusi MySQL menyusul setelah Phase 2 dan tercatat di §21.
+- `php artisan test --colors=never --compact` — **195 passed (1221 assertions)**, termasuk 15 test isolasi tenant/akses platform/audit platform baru.
+- `./vendor/bin/pint.bat --test` — **passed**.
+- `npx tsc --noEmit` — tanpa error.
+- `npx eslint .` — tanpa error.
+- `npm run format:check` — seluruh file `resources/` sesuai Prettier.
+- `npm run build` — sukses, Vite 6.4.6.
+
+Cakupan test baru: query/create/update lintas tenant ditolak, `tenant_id` tidak bisa masuk lewat mass assignment, pengaturan usaha terisolasi, order/meja/produk/variasi/kasir tenant lain ditolak, laporan tidak menghitung transaksi atau payment tenant lain, tenant suspended dan akun platform ditolak dari area POS, akun platform tetap dapat mengubah profil/password dengan audit `tenant_id = null`, idempotency key global tidak dapat dipakai tenant lain, dan hanya akun di `platform_admins` yang lolos gate `/platform` (memakai route uji sementara).
+
+Belum diverifikasi pada Phase 1: alur registrasi trial, paket/subscription/invoice, upload bukti bayar, verifikasi Super Admin, dan halaman `/platform` karena memang belum diimplementasikan.
+
+## 20. Verifikasi Phase 2 — registrasi, langganan, dan billing platform
+
+Perintah dan hasil yang dijalankan pada 28 November 2026:
+
+- `php artisan test --colors=never --compact` — **209 passed (1363 assertions)**, naik dari 195 pada Phase 1.
+- `./vendor/bin/pint.bat --test` — **PASS** setelah `fully_qualified_strict_types` dan `ordered_imports` diperbaiki pada `RegistrationTest.php`.
+- `npx tsc --noEmit` — bersih setelah narrowing `table.active_order_id !== null` pada `route('orders.show', ...)`.
+- `npx eslint .` — bersih setelah import `Link` yang tidak terpakai dihapus dari `platform/invoices/show.tsx`.
+- `npm run format:check` — seluruh file `resources/` sesuai Prettier setelah 14 file diformat ulang.
+- `npm run build` — sukses, Vite 6.4.6, 2063 modules.
+- `git diff --check` — bersih.
+- `php artisan route:list --no-ansi` — 66 route terdaftar, termasuk `/register`, `/subscription`, dan grup `/platform`.
+- Migrasi SQLite isolat: `migrate:fresh` → verifikasi 4 tabel hadir → `migrate:rollback --step=1` → verifikasi 4 tabel hilang → `migrate` → verifikasi 4 tabel hadir lagi. Semua langkah **sukses** untuk `2026_11_28_000001_create_subscription_billing_tables.php`.
+
+Cakupan test baru (14 test):
+
+- Registrasi: tenant + owner + trial satu bulan + `business_settings` + audit dibuat atomik dan owner langsung login; username/email duplikat ditolak tanpa menyisakan tenant; kegagalan pembuatan owner menggulung tenant, pengaturan, dan subscription serta mengembalikan konteks tenant.
+- Isolasi: tenant lain tidak melihat invoice tenant lokal; bukti lintas tenant menghasilkan 404 dan tidak membuat payment.
+- Authorization: kasir ditolak mengunggah bukti; owner tanpa akses platform ditolak dari `/platform`; akun platform tanpa entri `platform_admins` ditolak; Super Admin diizinkan.
+- Nominal: `amount` form diabaikan dan tagihan diambil dari paket di database.
+- Status tenant: tenant `suspended` tetap dapat mengunggah bukti tetapi tetap 403 pada area POS.
+- Verifikasi: approval ganda ditolak; periode aktif memakai rentang invoice tanpa periode gratis baru; audit platform ditulis dengan `tenant_id = null`; reject menyimpan alasan dan resubmit membuat pembayaran baru dengan invoice kembali `pending_verification`.
+- Invoice: scheduler dua kali tetap satu invoice dengan nominal dan snapshot paket benar; subscription `grandfathered` tidak ditagih.
+- Platform: MRR hanya dari subscription `active` dan pendapatan hanya dari payment `paid`; audit paket (create/update/toggle) dan perubahan status tenant tercatat tanpa tenant.
+
+Bug yang ditemukan dan diperbaiki selama Phase 2:
+
+- `SubscriptionInvoice::payments()` memakai foreign key default `subscription_invoice_id`, sehingga relasi gagal; diperbaiki menjadi eksplisit `invoice_id`.
+- `UploadedFile::fake()->image()` memerlukan ekstensi GD yang tidak tersedia; test memakai `createWithContent()` dengan PNG 1×1 dari konten.
+- `canContinue` berupa boolean tidak men-narrow `table.active_order_id` untuk `route()`; kondisi inline dipakai pada cabang tersebut.
+- Import `Link` tidak terpakai pada detail invoice platform memicu eslint; dihapus.
+
+Keterbatasan yang tetap terbuka:
+
+- Smoke MySQL awalnya tertunda karena client `mysql` tidak tersedia; eksekusi dan hasilnya tercatat di §21.
+- Pemeriksaan desktop/tablet/mobile masih berupa review struktur dan build produksi, bukan perangkat fisik atau screenshot browser.
+- Belum ada uji konkurensi dua Super Admin yang menyetujui invoice yang sama secara bersamaan; pencegahan approval ganda saat ini diuji lewat status berulang, bukan parallel request.
+- Belum ada notifikasi email/WhatsApp untuk invoice atau bukti yang ditolak.
+
+## 21. Smoke MySQL dan perbaikan migration Phase 1
+
+Dijalankan pada 29 November 2026 terhadap database lokal `padang_pos` (MySQL, `PDO` tersedia walaupun client CLI `mysql` tidak ada). Akun DB tidak memiliki hak `CREATE DATABASE`, sehingga smoke memakai database existing setelah seluruh baris di-backup ke `C:\Users\LENOVO\AppData\Local\Temp\opencode\padang_pos_backup_20261129_195428.json`.
+
+Perintah dan hasil:
+
+- Backup seluruh tabel: `audit_logs=52`, `categories=5`, `dining_tables=12`, `migrations=15`, `order_items=34`, `orders=18`, `payments=11`, `product_variants=52`, `products=26`, `roles=3`, `sessions=3`, `shifts=4`, `users=4`; tabel cache/jobs kosong.
+- `php artisan migrate --force --no-interaction --no-ansi` — awalnya **FAIL** pada `2026_11_27_000004_scope_unique_constraints_to_tenant` karena MySQL error 1553: `Cannot drop index 'payments_order_id_unique': needed in a foreign key constraint`.
+- Migration `000004` diperbaiki dengan melepas/pasang ulang FK `order_id` dan `tenant_id`, menyiapkan index biasa `payments(order_id)`, dan membuat operasi idempoten. Seluruh migration pending lalu **DONE**: `000004`, `000005`, `2026_11_28_000001`.
+- Verifikasi pasca-migrasi: jumlah baris semua tabel lama sesuai backup (kecuali `migrations` yang bertambah 6 baris wajar), semua `tenant_id` bisnis terisi, tenant legacy `rm-salero-basamo-jati` berstatus `active`, empat tabel langganan hadir, index `payments_idempotency_key_unique` tetap global, FK `payments_order_id_foreign`, `payments_tenant_id_foreign`, dan `payments_processed_by_foreign` hadir — **RESULT=OK**.
+- `migrate:rollback --path=database/migrations/2026_11_28_000001_create_subscription_billing_tables.php` → keempat tabel langganan hilang; `migrate --path=...` → keempat tabel hadir lagi; integritas data tetap **RESULT=OK**.
+- Uji `down()`/`up()` `000004` di MySQL menemukan dua bug lanjutan: SQLite melaporkan `type` index sebagai `null` sehingga pengecekan `hasIndex(..., 'index')` gagal dan index duplikat dibuat saat `up()` diulang; MySQL memakai composite unique `(tenant_id, ...)` sebagai index pendukung FK `tenant_id` sehingga `down()` harus melepas FK pada `payments`, `orders`, `dining_tables`, dan `categories`. Keduanya diperbaiki.
+- `down()`/`up()` `000004` di SQLite isolat `phase1-migration-fix.sqlite`: `migrate:fresh` → rollback terarah → `migrate` ulang — **DONE** tanpa duplikat index.
+- `down()`/`up()` `000004` di MySQL dengan `--batch=5`: rollback **DONE**, migrate ulang **DONE**, verifikasi data **RESULT=OK**.
+- Test regresi baru `tests/Feature/Tenant/ScopeUniqueConstraintsMigrationTest.php` — **1 passed (15 assertions)**; memastikan index dan FK kembali benar setelah `down()` lalu `up()`.
+- `php artisan test --colors=never --compact` — **210 passed (1378 assertions)**, naik dari 209 setelah test regresi.
+- `./vendor/bin/pint.bat --test` — **PASS**.
+- `git diff --check` — bersih.
+
+Catatan: smoke ini mengubah skema database lokal `padang_pos` dengan menambahkan migration yang memang tertunda; tidak ada baris bisnis yang dihapus atau diubah. Data produksi belum tersentuh. Pemeriksaan browser/perangkat/printer nyata dan uji konkurensi parallel approval tetap menjadi pekerjaan tersisa.

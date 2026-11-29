@@ -2,6 +2,8 @@
 
 namespace App\Http\Middleware;
 
+use App\Models\PlatformAdmin;
+use App\Support\TenantContext;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
 use Inertia\Middleware;
@@ -31,10 +33,30 @@ class HandleInertiaRequests extends Middleware
     public function share(Request $request): array
     {
         $user = $request->user();
+        $contextTenant = app(TenantContext::class)->tenant();
+        $tenant = $user !== null
+            && $contextTenant !== null
+            && $contextTenant->id === $user->tenant_id
+                ? [
+                    'id' => $contextTenant->id,
+                    'name' => $contextTenant->name,
+                    'slug' => $contextTenant->slug,
+                    'status' => $contextTenant->status,
+                    'timezone' => $contextTenant->timezone,
+                    'currency' => $contextTenant->currency,
+                ]
+                : null;
 
         return [
             ...parent::share($request),
             'name' => config('app.name'),
+            'tenant' => $tenant,
+            'is_platform_admin' => $user !== null
+                && $user->tenant_id === null
+                && PlatformAdmin::query()
+                    ->where('user_id', $user->id)
+                    ->where('role', PlatformAdmin::ROLE_SUPER_ADMIN)
+                    ->exists(),
             'auth' => [
                 'user' => $user ? [
                     'id' => $user->id,
@@ -68,6 +90,7 @@ class HandleInertiaRequests extends Middleware
             'view-reports',
             'manage-settings',
             'void-paid',
+            'manage-subscription',
         ])->mapWithKeys(fn (string $ability) => [$ability => Gate::forUser($user)->allows($ability)])
             ->all();
     }

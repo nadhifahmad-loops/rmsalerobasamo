@@ -14,7 +14,7 @@ import { Head, Link, router, usePage } from '@inertiajs/react';
 import { ArrowRight, Pencil, Plus, Search, Trash2 } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 
-const breadcrumbs: BreadcrumbItem[] = [{ title: 'Meja', href: '/tables' }];
+const breadcrumbs: BreadcrumbItem[] = [{ title: 'Meja', href: route('tables.index') }];
 
 export default function Tables({ tables, filters }: TablesPageProps) {
     const canManage = usePage<SharedData>().props.auth.user?.permissions['manage-tables'] ?? false;
@@ -26,7 +26,7 @@ export default function Tables({ tables, filters }: TablesPageProps) {
 
     const submitSearch = (event: FormEvent<HTMLFormElement>) => {
         event.preventDefault();
-        router.get('/tables', { search: search || undefined }, { preserveState: true, preserveScroll: true });
+        router.get(route('tables.index'), { search: search || undefined }, { preserveState: true, preserveScroll: true });
     };
 
     const confirmDelete = () => {
@@ -35,7 +35,7 @@ export default function Tables({ tables, filters }: TablesPageProps) {
         }
 
         setProcessing(true);
-        router.delete(`/tables/${deleting.id}`, {
+        router.delete(route('tables.destroy', deleting.id), {
             preserveScroll: true,
             onFinish: () => {
                 setProcessing(false);
@@ -125,7 +125,7 @@ export default function Tables({ tables, filters }: TablesPageProps) {
                                     <div className="flex flex-col gap-2">
                                         {canOpen ? (
                                             <Link
-                                                href="/orders"
+                                                href={route('orders.index')}
                                                 method="post"
                                                 data={{ dining_table_id: table.id }}
                                                 preserveScroll
@@ -134,9 +134,9 @@ export default function Tables({ tables, filters }: TablesPageProps) {
                                                 Buka pesanan
                                                 <ArrowRight className="size-4" aria-hidden="true" />
                                             </Link>
-                                        ) : canContinue ? (
+                                        ) : table.active_order_id !== null ? (
                                             <Link
-                                                href={`/orders/${table.active_order_id}`}
+                                                href={route('orders.show', table.active_order_id)}
                                                 className="border-input focus-visible:ring-ring inline-flex min-h-10 items-center justify-center gap-2 rounded-md border px-3 text-sm font-medium focus-visible:ring-2 focus-visible:outline-none"
                                             >
                                                 Buka pesanan

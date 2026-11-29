@@ -2,6 +2,7 @@
 
 namespace App\Http\Requests\Tables;
 
+use App\Support\TenantContext;
 use Illuminate\Validation\Rule;
 
 class UpdateDiningTableRequest extends DiningTableRequest
@@ -18,7 +19,9 @@ class UpdateDiningTableRequest extends DiningTableRequest
                 'required',
                 'string',
                 'max:30',
-                Rule::unique('dining_tables', 'table_number')->ignore($table?->id),
+                Rule::unique('dining_tables', 'table_number')
+                    ->where('tenant_id', app(TenantContext::class)->requireId())
+                    ->ignore($table?->id),
             ],
             'label' => ['nullable', 'string', 'max:80'],
             'is_active' => ['sometimes', 'boolean'],
