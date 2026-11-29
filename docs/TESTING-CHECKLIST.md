@@ -375,3 +375,33 @@ Perintah dan hasil:
 - `git diff --check` — bersih.
 
 Catatan: smoke ini mengubah skema database lokal `padang_pos` dengan menambahkan migration yang memang tertunda; tidak ada baris bisnis yang dihapus atau diubah. Data produksi belum tersentuh. Pemeriksaan browser/perangkat/printer nyata dan uji konkurensi parallel approval tetap menjadi pekerjaan tersisa.
+
+## 22. Smoke staging lokal dan runbook deploy
+
+Setelah commit `4041881` terpush ke `origin/main`, pemilik menyetujui asumsi akses tenant `suspended`/`inactive` apa adanya dan memilih staging lokal MySQL sebelum staging remote/produksi.
+
+Smoke dijalankan terhadap `padang_pos` dengan skrip sementara `C:\Users\LENOVO\AppData\Local\Temp\opencode\staging_local_smoke.php`. Seluruh alur dibungkus `DB::beginTransaction()` dan di-rollback di `finally`, sehingga tidak ada data uji yang tersisa.
+
+Hasil: **27 pemeriksaan PASS, `SMOKE=OK`**.
+
+Cakupan:
+
+- Paket aktif dibuat; Super Admin dengan `tenant_id = null` terdaftar di `platform_admins`.
+- Registrasi tenant baru: tenant, owner aktif, `business_settings`, dan subscription trial satu bulan dibuat atomik; tenant baru tidak `grandfathered`.
+- Isolasi: tenant legacy tidak melihat invoice tenant uji.
+- Trial disimulasikan habis; scheduler dua kali menghasilkan tepat satu invoice (idempoten).
+- Invoice memakai snapshot nama paket dan nominal dari database.
+- Bukti transfer tersimpan di `storage/app/public/subscription-proofs`; nominal tidak diambil dari browser; invoice menjadi `pending_verification`.
+- Super Admin menyetujui pembayaran: payment `paid`, verifier tercatat, subscription `active` dengan periode sesuai invoice, invoice `paid`, audit platform tercatat tanpa `tenant_id`, approval kedua ditolak.
+
+Verifikasi pasca-smoke:
+
+- `verify_mysql_smoke.php` — **RESULT=OK**; jumlah baris semua tabel lama kembali sesuai backup.
+- `storage/app/public/subscription-proofs` kosong; file bukti uji dihapus.
+- `CreateUserCommandTest.php` — **4 passed (11 assertions)** setelah deskripsi command diperbarui.
+- `./vendor/bin/pint.bat --test` — **PASS**.
+- `git diff --check` — bersih.
+
+Dokumentasi baru/terkait: `docs/DEPLOYMENT.md` berisi runbook staging/produksi, konfigurasi `.env`, perintah deploy tanpa `route:cache` karena route memakai Closure, cron scheduler, bootstrap Super Admin, smoke browser, dan rollback. `README.md` tidak lagi menyatakan registrasi publik tidak tersedia.
+
+Keputusan staging: staging lokal dinyatakan cukup karena pemilik tidak memiliki kartu kredit. Oracle, Render, dan Koyeb umumnya meminta kartu untuk verifikasi, sehingga tidak dipakai. Jika later dibutuhkan staging remote tanpa kartu, opsi yang mungkin adalah Fly.io dengan credit awal $1 (Docker + MySQL, sementara) atau GitHub Codespaces sesuai kuota; keduanya perlu peninjauan biaya/kuota tersendiri.

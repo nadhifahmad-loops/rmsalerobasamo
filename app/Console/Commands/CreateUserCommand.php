@@ -31,7 +31,7 @@ class CreateUserCommand extends Command
      *
      * @var string
      */
-    protected $description = 'Buat akun pengguna baru (registrasi publik tidak tersedia)';
+    protected $description = 'Buat akun pengguna di dalam tenant (tenant baru mendaftar lewat /register)';
 
     /**
      * Execute the console command.
