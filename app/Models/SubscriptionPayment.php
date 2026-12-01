@@ -16,11 +16,17 @@ class SubscriptionPayment extends Model
 
     public const STATUS_PAID = 'paid';
 
-    public const STATUS_REJECTED = 'rejected';
+    public const STATUS_FAILED = 'failed';
+
+    public const STATUS_EXPIRED = 'expired';
+
+    public const STATUS_CANCELED = 'canceled';
+
+    public const STATUS_REFUNDED = 'refunded';
 
     public const GATEWAY_MIDTRANS = 'midtrans';
 
-    public const METHOD_MIDTRANS = 'MIDTRANS';
+    public const GATEWAY_XENDIT = 'xendit';
 
     /**
      * @var list<string>
@@ -32,9 +38,11 @@ class SubscriptionPayment extends Model
         'payment_method',
         'gateway',
         'gateway_order_id',
+        'gateway_checkout_id',
         'gateway_reference',
         'gateway_status',
         'gateway_redirect_url',
+        'gateway_checked_at',
         'proof_path',
         'note',
         'status',
@@ -60,6 +68,7 @@ class SubscriptionPayment extends Model
             'submitted_at' => 'datetime',
             'verified_at' => 'datetime',
             'paid_at' => 'datetime',
+            'gateway_checked_at' => 'datetime',
         ];
     }
 

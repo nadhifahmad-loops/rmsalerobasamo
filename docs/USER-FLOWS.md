@@ -143,13 +143,15 @@ Pada semua kondisi tersebut, tampilkan status yang jelas dan jangan membuat data
 5. File lama hanya dihapus setelah transaksi database berhasil. Jika upload gagal, foto lama tetap terpasang.
 6. Kasir melihat foto pada kartu katalog, detail Open Order, dan keranjang takeaway; foto tidak mengubah snapshot transaksi.
 
-## 9. Membayar tagihan langganan via Midtrans
+## 9. Membayar tagihan langganan via Xendit
 
-1. Saat trial atau periode berakhir, scheduler membuat invoice dengan nominal dan nama paket yang disimpan sebagai snapshot.
-2. Owner/admin membuka `/subscription`, memilih tagihan berstatus "Belum dibayar" atau "Ditolak", lalu menekan "Bayar via Midtrans".
-3. Backend membuat `gateway_order_id` baru, mengirim nominal dari database ke Midtrans, dan mengarahkan browser ke halaman pembayaran gateway. Browser tidak menentukan nominal.
-4. Invoice berstatus "Menunggu pembayaran". Jika halaman pembayaran tertutup, tenant dapat membuka tautan "Lanjutkan pembayaran" pada tagihan yang sama.
-5. Setelah tenant membayar, Midtrans mengirim webhook. Aplikasi memverifikasi signature dan nominal, lalu menandai pembayaran lunas dan mengaktifkan langganan untuk periode pada invoice. Tidak ada periode gratis tambahan.
-6. Jika webhook tidak dapat diterima (misalnya staging lokal tanpa URL publik), job rekonsiliasi tiap jam menarik status transaksi dan memberikan hasil yang sama.
-7. Jika pembayaran kedaluwarsa, dibatalkan, atau ditolak, tenant melihat alasan pada `/subscription` dan dapat memulai pembayaran baru. Riwayat percobaan lama tetap tersimpan.
-8. Super Admin di `/platform/invoices` melihat status gateway dan riwayat, bukan lagi tombol setujui/tolak manual.
+1. Saat trial atau periode berakhir, scheduler membuat invoice dengan nominal dan nama paket yang disimpan sebagai snapshot, lalu mengirim email "Invoice terbit".
+2. Owner/admin membuka `/subscription`, memilih tagihan berstatus `pending`/`failed`/`expired`, lalu menekan "Bayar Sekarang".
+3. Backend membuat `gateway_order_id` baru, memanggil Xendit Payment Session dengan nominal dari database, dan mengarahkan browser ke `payment_link_url`. Browser tidak menentukan nominal.
+4. Invoice berstatus `awaiting_payment`. Jika halaman pembayaran tertutup, tenant dapat membuka tautan lanjutkan pembayaran pada tagihan yang sama.
+5. Setelah tenant membayar, Xendit mengirim webhook. Aplikasi memverifikasi `x-callback-token`, `business_id`, referensi, nominal, dan mata uang, lalu menandai pembayaran/invoice lunas dan mengaktifkan langganan untuk periode pada invoice. Tidak ada periode gratis tambahan.
+6. Jika webhook tidak dapat diterima, job `subscriptions:reconcile-gateway --gateway=xendit` tiap jam memeriksa status session dan memberikan hasil yang sama.
+7. Jika pembayaran kedaluwarsa atau gagal, tenant melihat alasan pada `/subscription` dan dapat memulai pembayaran baru. Riwayat percobaan lama tetap tersimpan.
+8. Jika invoice tidak lunas, email pengingat dikirim sebelum masa tenggang habis. Setelah masa tenggang 5 hari (atau nilai yang diatur Super Admin), subscription menjadi `expired` dan tenant `suspended`; email pemberitahuan dikirim dan data tetap tersimpan.
+9. Saat pembayaran tervalidasi, tenant `suspended` kembali `active` dan dapat memakai POS tanpa menunggu persetujuan manual.
+10. Super Admin di `/platform/invoices` melihat status gateway dan riwayat, bukan lagi tombol setujui/tolak manual; masa tenggang diatur di `/platform/billing-settings`.

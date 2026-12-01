@@ -1,5 +1,11 @@
 import type { Paginated } from '@/types/catalog';
 
+export type SubscriptionStatus = 'trialing' | 'active' | 'past_due' | 'expired' | 'canceled' | 'suspended';
+
+export type InvoiceStatus = 'pending' | 'awaiting_payment' | 'paid' | 'failed' | 'expired' | 'canceled' | 'refunded';
+
+export type PaymentStatus = 'pending' | 'paid' | 'failed' | 'expired' | 'canceled' | 'refunded';
+
 export interface SubscriptionPlan {
     id: number;
     name: string;
@@ -15,10 +21,11 @@ export interface SubscriptionPlan {
 export interface Subscription {
     id: number;
     plan_id: number;
-    status: 'trial' | 'active' | 'past_due' | 'cancelled';
+    status: SubscriptionStatus;
     trial_ends_at: string | null;
     current_period_start: string | null;
     current_period_end: string | null;
+    grace_until?: string | null;
     grandfathered: boolean;
     plan?: SubscriptionPlan | null;
 }
@@ -30,12 +37,13 @@ export interface SubscriptionPayment {
     payment_method: string;
     gateway: string | null;
     gateway_order_id: string | null;
+    gateway_checkout_id?: string | null;
     gateway_reference: string | null;
     gateway_status: string | null;
     gateway_redirect_url: string | null;
     proof_url: string | null;
     note: string | null;
-    status: 'pending' | 'paid' | 'rejected';
+    status: PaymentStatus;
     submitted_at: string | null;
     verified_at: string | null;
     paid_at: string | null;
@@ -51,8 +59,9 @@ export interface SubscriptionInvoice {
     period_start: string;
     period_end: string;
     due_at: string;
-    status: 'unpaid' | 'pending_verification' | 'paid' | 'rejected';
+    status: InvoiceStatus;
     rejection_note: string | null;
+    reminder_sent_at?: string | null;
     created_at: string;
     tenant?: { id: number; name: string; slug: string } | null;
     tenant_name?: string;
@@ -75,7 +84,19 @@ export interface PlatformMetrics {
     mrr: number;
     revenue: number;
     tenants: number;
-    pending_verification: number;
+    awaiting_payment: number;
+    failed_payments: number;
+    gateway_transactions: number;
+}
+
+export interface BillingSettingsData {
+    settings: { grace_days: number };
+    gateway: {
+        name: string;
+        credentials_configured: boolean;
+        webhook_configured: boolean;
+        webhook_url: string;
+    };
 }
 
 export type PlatformInvoicePage = Paginated<SubscriptionInvoice>;

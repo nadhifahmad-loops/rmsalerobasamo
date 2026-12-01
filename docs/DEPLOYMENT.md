@@ -10,7 +10,7 @@ Prosedur ini dipakai untuk staging dan produksi. **Staging lebih dulu.** Jalanka
 - Akses SSH ke server staging/produksi dan path root aplikasi.
 - Konfigurasi scheduler (cron) dan `storage:link`.
 
-> `GD` tidak tersedia di environment pengembangan. Upload gambar produk dan histori bukti manual lama tetap memerlukan `gd`/`imagick` di produksi; alur pembayaran Midtrans yang baru tidak menerima upload.
+> `GD` tidak tersedia di environment pengembangan. Upload gambar produk tetap memerlukan `gd`/`imagick` di produksi; alur pembayaran langganan Xendit tidak menerima upload bukti.
 
 ## 2. Konfigurasi `.env`
 
@@ -43,14 +43,28 @@ MAIL_MAILER=log
 
 POS_SEED_USERS=false
 
-# Midtrans: mulai dari sandbox. Server key hanya disimpan di environment.
+# Gateway tagihan langganan (Standard Automated Payment)
+BILLING_GATEWAY=xendit
+BILLING_GRACE_DAYS=5
+BILLING_EMAIL_ENABLED=true
+
+# Xendit: mulai dari sandbox. Secret/callback token hanya disimpan di environment.
+XENDIT_SECRET_KEY=
+XENDIT_CALLBACK_TOKEN=
+XENDIT_BUSINESS_ID=
+XENDIT_BASE_URL=https://api.xendit.co
+XENDIT_SUCCESS_RETURN_URL=https://staging.example.test/subscription?payment=success
+XENDIT_CANCEL_RETURN_URL=https://staging.example.test/subscription?payment=cancel
+
+# Adapter alternatif, tidak aktif secara default.
 MIDTRANS_SERVER_KEY=
+MIDTRANS_MERCHANT_ID=
 MIDTRANS_IS_PRODUCTION=false
 ```
 
-`FILESYSTEM_DISK=public` tidak wajib untuk billing karena kode memakai `Storage::disk('public')` secara eksplisit, namun direktori `storage/app/public` tetap harus dapat ditulis untuk upload gambar produk dan histori bukti lama.
+`FILESYSTEM_DISK=public` tidak wajib untuk billing karena kode tidak menyimpan bukti pembayaran baru, namun direktori `storage/app/public` tetap harus dapat ditulis untuk upload gambar produk dan histori lama.
 
-Jangan mengisi `MIDTRANS_SERVER_KEY` di repository. Setelah `config:cache`, perubahan nilai `.env` tidak berlaku sampai `php artisan config:clear` dijalankan.
+Jangan mengisi `XENDIT_SECRET_KEY`, `XENDIT_CALLBACK_TOKEN`, atau kunci Midtrans di repository. Setelah `config:cache`, perubahan nilai `.env` tidak berlaku sampai `php artisan config:clear` dijalankan.
 
 Sebelum deploy pertama, jalankan `php artisan key:generate`. Untuk produksi, nyatakan HTTPS dan sesi aman di web server.
 
@@ -100,14 +114,15 @@ php artisan subscriptions:generate-invoices --no-interaction
 
 Perintah invoice bersifat idempoten: menjalankannya dua kali tidak membuat invoice duplikat untuk periode yang sama.
 
-Rekonsiliasi Midtrans juga dipasang harian-tiap-jam dengan `withoutOverlapping()`. Verifikasi:
+Rekonsiliasi gateway juga dipasang tiap jam dengan `withoutOverlapping()`, dan proses siklus langganan berjalan harian pukul `02:00 Asia/Jakarta`. Verifikasi:
 
 ```bash
 php artisan schedule:list
-php artisan subscriptions:reconcile-midtrans --no-interaction
+php artisan subscriptions:reconcile-gateway --gateway=xendit --no-interaction
+php artisan subscriptions:process-lifecycle --no-interaction
 ```
 
-Job ini menarik status transaksi yang masih `pending` melalui Status API. Dengan ini staging lokal tanpa URL publik tetap dapat mengonfirmasi pembayaran.
+Rekonsiliasi menarik status sesi yang masih tertunda lewat `GET /sessions/{session_id}`. Proses lifecycle mengirim pengingat, menjalankan masa tenggang dari `/platform/billing-settings` (default 5 hari), lalu menyuspend tenant bila tetap belum lunas. Data tidak dihapus dan akses pulih saat pembayaran dikonfirmasi.
 
 ## 5. Bootstrap Super Admin
 
@@ -143,14 +158,15 @@ Ganti username/email/password sebelum dipakai. Jangan menyimpan kredensial ini d
 
 Setelah login ke `/platform`, buat minimal satu paket aktif di `/platform/plans`. Registrasi publik memerlukan paket aktif; tanpa paket, `/register` tidak dapat menyelesaikan trial.
 
-## 6. Webhook Midtrans
+## 6. Webhook Xendit
 
-Endpoint callback adalah `POST /billing/midtrans/notify`. Endpoint ini tidak memakai session dan dikecualikan dari CSRF; keamanannya bergantung pada signature `sha512(order_id + status_code + gross_amount + server_key)` yang diverifikasi dengan `hash_equals()` serta perbandingan nominal terhadap invoice.
+Endpoint callback adalah `POST /billing/xendit/notify`. Endpoint ini tidak memakai session dan dikecualikan dari CSRF; keamanannya bergantung pada header `x-callback-token` yang diverifikasi dengan `hash_equals()`, pencocokan `business_id`, referensi, nominal, dan mata uang terhadap invoice.
 
-- Di dashboard Midtrans, isi **Notification URL** dengan `https://domain-aplikasi/billing/midtrans/notify`.
-- Gunakan URL sandbox untuk staging dan URL produksi setelah `MIDTRANS_IS_PRODUCTION=true`.
-- Pastikan webhook dapat dijangkau publik. Jika belum, jalur rekonsiliasi di §4 tetap mengonfirmasi pembayaran.
-- Verifikasi dengan mengirim notifikasi uji dari dashboard Midtrans. Respons `200` berisi `{"status":"ok"}`; signature salah mendapat `403`, nominal tidak cocok mendapat `422`.
+- Di dashboard Xendit, daftarkan **Callback URL** `https://domain-aplikasi/billing/xendit/notify` dan gunakan callback token yang sama dengan `XENDIT_CALLBACK_TOKEN`.
+- Isi `XENDIT_BUSINESS_ID` bila akun/merchant menyediakannya agar webhook dari business lain ditolak.
+- Gunakan kredensial sandbox untuk staging. Jangan arahkan return URL ke halaman yang meminta login; return URL hanya untuk pengalaman pengguna, bukan bukti pembayaran.
+- Pastikan webhook dapat dijangkau publik via HTTPS. Jika belum, jalur rekonsiliasi di §4 tetap mengonfirmasi pembayaran.
+- Respons `200` berisi `{"status":"ok"}` untuk event baru, `{"status":"duplicate"}` untuk replay, `403` untuk token/business tidak valid, dan `422` untuk nominal/currency/referensi tidak cocok. Setiap event tercatat di `payment_webhook_events`.
 
 ## 7. Smoke staging
 
@@ -168,11 +184,13 @@ Alur manual di browser staging:
 1. Buka `/register`, daftarkan tenant uji, pastikan owner langsung masuk ke `/dashboard` dan trial 1 bulan tercatat di `/subscription`.
 2. Pastikan tenant baru tidak melihat data tenant legacy.
 3. Pada tenant legacy, buka order/membayar seperti biasa; struk tetap dapat dicetak ulang.
-4. Setelah trial habis (atau dengan data uji yang sesuai), jalankan scheduler, lalu tekan "Bayar via Midtrans" di `/subscription` dan selesaikan pembayaran sandbox.
-5. Printer/redirect selesai, jalankan `php artisan subscriptions:reconcile-midtrans` bila webhook belum aktif. Pastikan invoice lunas, subscription aktif memakai rentang invoice tanpa periode gratis baru, dan audit tercatat dengan `tenant_id = null` serta `user_id = null`.
-6. Coba akses `/platform` dengan akun tenant: harus 403.
-7. Coba akun tenant `suspended`: tetap boleh membuka `/subscription` untuk membayar, tetapi 403 pada area POS.
-8. Uji tampilkan halaman pada desktop dan mobile.
+4. Setelah trial habis (atau dengan data uji yang sesuai), jalankan scheduler, lalu tekan "Bayar Sekarang" di `/subscription` dan selesaikan pembayaran sandbox Xendit.
+5. Setelah redirect, jalankan `php artisan subscriptions:reconcile-gateway --gateway=xendit` bila webhook belum aktif. Pastikan invoice lunas, subscription aktif memakai rentang invoice tanpa periode gratis baru, tenant `suspended` pulih, dan audit tercatat dengan `tenant_id = null` serta `user_id = null`.
+6. Uji webhook sandbox dengan token salah dan nominal salah: berturut-turut harus `403` dan `422`, tanpa mengubah status invoice. Uji replay event sukses: harus `{"status":"duplicate"}` dan tidak menambah audit.
+7. Coba akses `/platform` dengan akun tenant: harus 403.
+8. Coba akun tenant `suspended`: tetap boleh membuka `/subscription` untuk membayar, tetapi 403 pada area POS.
+9. Uji `/platform/billing-settings` hanya untuk Super Admin: ubah masa tenggang dan pastikan nilai 0 ditolak.
+10. Uji tampilan halaman pada desktop dan mobile.
 
 ## 8. Rollback
 
@@ -197,6 +215,6 @@ Lakukan setelah staging smoke lolos:
 ## 10. Referensi
 
 - `docs/DATABASE-DESIGN.md` untuk constraint, index, dan relasi.
-- `docs/TESTING-CHECKLIST.md` §20–§21 untuk hasil verifikasi Phase 2 dan smoke MySQL.
+- `docs/TESTING-CHECKLIST.md` §20–§21 untuk catatan historis Phase 2 dan smoke MySQL, serta §25 untuk verifikasi billing Xendit.
 - `docs/BACKUP-RESTORE.md` untuk prosedur backup/restore.
-- `docs/BUSINESS-RULES.md` §11–§12 untuk aturan trial, invoice, dan verifikasi pembayaran.
+- `docs/BUSINESS-RULES.md` §11–§12 untuk aturan trial, invoice, konfirmasi gateway, dan masa tenggang.

@@ -30,8 +30,9 @@ return Application::configure(basePath: dirname(__DIR__))
             AddLinkHeadersForPreloadedAssets::class,
         ]);
 
-        // Midtrans memanggil endpoint ini tanpa cookie session.
+        // Gateway memanggil endpoint ini tanpa cookie session.
         $middleware->validateCsrfTokens(except: [
+            'billing/xendit/notify',
             'billing/midtrans/notify',
         ]);
 

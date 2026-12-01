@@ -155,7 +155,7 @@ Audit log mencatat actor, action, entity, entity ID, timestamp, dan metadata yan
 ### 11.1 Registrasi dan tenant
 
 1. Registrasi publik hanya boleh dibuat oleh tamu dan wajib memilih paket yang aktif.
-2. Satu registrasi harus membuat tenant, `business_settings`, akun owner dengan role `owner`, dan subscription `trial` dalam satu database transaction. Kegagalan salah satu langkah menggulung semuanya.
+2. Satu registrasi harus membuat tenant, `business_settings`, akun owner dengan role `owner`, dan subscription `trialing` dalam satu database transaction. Kegagalan salah satu langkah menggulung semuanya.
 3. `username` dan `email` unik secara global; login tetap satu langkah tanpa pemilih tenant.
 4. `business_settings.business_name` diambil dari nama usaha saat registrasi, bukan dari `APP_NAME`.
 5. Tenant lama `rm-salero-basamo-jati` berstatus `active` dan `grandfathered`: tidak punya countdown trial dan tidak ditagih otomatis.
@@ -166,7 +166,7 @@ Audit log mencatat actor, action, entity, entity ID, timestamp, dan metadata yan
 1. Trial berlaku satu bulan kalender sejak registrasi; `trial_ends_at` dihitung oleh backend.
 2. Jika tenant membayar saat trial masih berjalan, periode langganan baru mulai ketika trial berakhir. Sisa trial tidak hangus dan tidak ada periode gratis tambahan.
 3. Pembayaran yang disetujui hanya mengaktifkan langganan untuk periode yang tercantum pada invoice; tidak boleh memperpanjang periode di luar invoice.
-4. Subscription `active` memiliki `current_period_start` dan `current_period_end`. Status `past_due` dipakai saat periode/invoice belum terselesaikan, `cancelled` dan `expired` untuk kondisi akhir.
+4. Subscription `active` memiliki `current_period_start` dan `current_period_end`. Status `past_due` dipakai saat periode/invoice belum terselesaikan; `expired`, `canceled`, dan `suspended` untuk kondisi akhir atau pembatasan akses.
 
 ### 11.3 Paket dan invoice
 
@@ -175,24 +175,28 @@ Audit log mencatat actor, action, entity, entity ID, timestamp, dan metadata yan
 3. Invoice pertama dibuat otomatis setelah trial/periode berakhir; tidak ada invoice sebelum saat tersebut.
 4. Generator `subscriptions:generate-invoices` berjalan harian pada `01:00 Asia/Jakarta` dengan `withoutOverlapping()` dan melewati subscription `grandfathered`.
 5. Satu subscription hanya boleh memiliki satu invoice per `period_start`. Constraint unique `(subscription_id, period_start)` mengikat aturan ini di database.
-6. Pembuatan invoice menandai subscription `past_due` bila status sebelumnya masih `trial` atau `active`.
-7. Status invoice: `unpaid`, `pending_verification`, `paid`, dan `rejected`. `pending_verification` berarti pembayaran sedang menunggu konfirmasi gateway. Alasan penolakan wajib disimpan saat invoice ditolak.
+6. Pembuatan invoice menandai subscription `past_due` bila status sebelumnya masih `trialing` atau `active`.
+7. Status invoice: `pending`, `awaiting_payment`, `paid`, `failed`, `expired`, `canceled`, dan `refunded`. `awaiting_payment` berarti sesi pembayaran sudah dibuat dan menunggu konfirmasi gateway. Alasan kegagalan wajib disimpan saat pembayaran gagal.
 
-### 11.4 Pembayaran Midtrans dan konfirmasi otomatis
+### 11.4 Pembayaran Xendit dan konfirmasi otomatis (Standard Automated Payment)
 
-1. Pembayaran subscription memakai Midtrans. Tenant tidak mengirim bukti transfer manual dan Super Admin tidak menyetujui invoice satu per satu.
+1. Pembayaran subscription memakai Xendit Payment Session sebagai provider aktif. Tenant tidak mengirim bukti transfer manual dan Super Admin tidak menyetujui invoice satu per satu. Midtrans hanya adapter alternatif, bukan jalur default.
 2. Hanya owner/admin tenant yang boleh memulai pembayaran untuk invoice milik tenantnya. Invoice tenant lain harus terasa tidak ada (404) dan tidak boleh ditulis.
-3. Nominal charge diambil backend dari `subscription_invoices.amount`; nilai yang dikirim browser diabaikan.
-4. Setiap percobaan membuat `gateway_order_id` unik yang disimpan di `subscription_payments` bersama `gateway`, `gateway_status`, dan `gateway_redirect_url`.
-5. Membuat sesi pembayaran mengubah status payment menjadi `pending` dan invoice menjadi `pending_verification`.
-6. Webhook `POST /billing/midtrans/notify` wajib diverifikasi dengan `sha512(order_id + status_code + gross_amount + server_key)` dan `hash_equals`. Signature salah atau nominal yang tidak cocok dengan invoice ditolak tanpa mengubah data.
-7. `settlement`, atau `capture` dengan `fraud_status = accept`, mengubah payment dan invoice menjadi `paid`, lalu mengaktifkan subscription untuk periode pada invoice. Tidak ada periode gratis tambahan.
-8. `expire`, `cancel`, atau `deny` mengubah payment menjadi `rejected` dengan alasan, invoice menjadi `rejected`, dan subscription tetap `past_due`. Tenant boleh memulai pembayaran baru; pembayaran lama tetap tersimpan sebagai histori.
-9. Webhook berulang atau dua konfirmasi bersamaan tidak boleh membuat payment kedua, mengubah status terminal, atau menulis audit kedua. Gunakan lock baris invoice dan unique `gateway_reference`.
-10. Konfirmasi otomatis berjalan tanpa akun login, sehingga audit ditulis lewat `AuditLog::recordSystem()` dengan `tenant_id = null` dan `user_id = null`. Prosedur pemulihan oleh Super Admin memakai `recordPlatform()`.
-11. Job `subscriptions:reconcile-midtrans` berjalan tiap jam dengan `withoutOverlapping()`. Ini jalur konfirmasi utama saat staging belum memiliki URL publik untuk webhook.
-12. Pembayaran subscription disimpan di `subscription_payments`, terpisah dari `payments` POS, dan tidak pernah masuk omzet maupun laporan penjualan tenant.
-13. `MRR` platform = jumlah `subscription_plans.price` untuk subscription berstatus `active`. `Pendapatan` platform = jumlah `subscription_payments.amount` berstatus `paid`. Keduanya tidak mencampur status lain.
+3. Nominal, mata uang, negara, dan referensi diambil backend dari invoice/konfigurasi; nilai yang dikirim browser diabaikan. Kartu, CVV, dan data sensitif lain tidak pernah disimpan di database aplikasi.
+4. Setiap percobaan membuat `gateway_order_id` dan `gateway_checkout_id` unik yang disimpan di `subscription_payments` bersama `gateway`, `gateway_status`, dan `gateway_redirect_url`.
+5. Membuat sesi pembayaran mengubah status payment menjadi `pending` dan invoice menjadi `awaiting_payment`.
+6. Webhook `POST /billing/xendit/notify` wajib diverifikasi dengan header `x-callback-token`; `business_id` juga dicocokkan bila dikonfigurasi. Referensi, nominal, dan mata uang harus cocok dengan invoice sebelum status diubah.
+7. `payment_session.completed` atau `payment.capture` mengubah payment dan invoice menjadi `paid`, lalu mengaktifkan subscription untuk periode pada invoice dan memulihkan tenant `suspended`. Tidak ada periode gratis tambahan.
+8. `payment_session.expired` atau `payment.failure` mengubah payment menjadi `expired`/`failed` dengan alasan, invoice menjadi `expired`/`failed`, dan subscription tetap `past_due`. Tenant boleh memulai pembayaran baru; pembayaran lama tetap tersimpan sebagai histori.
+9. `refund.succeeded` mengubah payment dan invoice menjadi `refunded` serta Subscription menjadi `past_due`.
+10. Webhook berulang atau dua konfirmasi bersamaan tidak boleh membuat payment kedua, mengubah status terminal, atau menulis audit kedua. Gunakan event key unik, lock baris, dan status terminal yang idempoten.
+11. Setiap notifikasi dicatat di `payment_webhook_events` dengan status `processing`, `processed`, `ignored`, `rejected`, atau `failed`. Payload mentah dan data kartu tidak disimpan.
+12. Konfirmasi otomatis berjalan tanpa akun login, sehingga audit ditulis lewat `AuditLog::recordSystem()` dengan `tenant_id = null` dan `user_id = null`. Prosedur pemulihan oleh Super Admin memakai `recordPlatform()`.
+13. Job `subscriptions:reconcile-gateway --gateway=xendit` berjalan tiap jam dengan `withoutOverlapping()` dan memakai `GET /sessions/{session_id}` sebagai jalur pemulihan bila webhook tidak diterima.
+14. Masa tenggang bawaan adalah 5 hari sejak jatuh tempo dan dapat diubah Super Admin. Job `subscriptions:process-lifecycle` mengirim pengingat, lalu menandai subscription `expired` dan tenant `suspended` tanpa menghapus data.
+15. Email invoice terbit, pengingat, sukses, gagal, dan akhir masa tenggang dikirim ke owner/admin tenant, email tenant, dan Super Admin. Kegagalan pengiriman hanya dicatat di log.
+16. Pembayaran subscription disimpan di `subscription_payments`, terpisah dari `payments` POS, dan tidak pernah masuk omzet maupun laporan penjualan tenant.
+17. `MRR` platform = jumlah `subscription_plans.price` untuk subscription berstatus `active`. `Pendapatan` platform = jumlah `subscription_payments.amount` berstatus `paid`. Keduanya tidak mencampur status lain.
 
 ## 12. Asumsi untuk dikonfirmasi
 
@@ -204,7 +208,7 @@ Audit log mencatat actor, action, entity, entity ID, timestamp, dan metadata yan
 - Bagaimana SOP verifikasi QRIS/transfer?
 - Apakah ada pengeluaran kas yang perlu masuk rekonsiliasi shift?
 - Apakah tenant perlu opsi upgrade/downgrade paket di tengah periode dengan prorata? (Implementasi Phase 2: belum tersedia.)
-- Apakah invoice harus dikirim lewat email/WhatsApp otomatis? (Implementasi Phase 2: tenant melihat tagihan di `/subscription`.)
-- Apakah tenant `inactive` boleh tetap mengirim bukti pembayaran? (Implementasi Phase 2: boleh, seperti `suspended`.)
-- Apakah denda keterlambatan atau pemutusan otomatis diperlukan? (Implementasi Phase 2: tidak ada; status tenant diubah manual oleh Super Admin.)
-- Sandbox Midtrans dengan server key pemilik belum diuji; automated test memakai HTTP fake dan tanda tangan buatan.
+- Apakah notifikasi WhatsApp juga diperlukan? (Implementasi saat ini: email tagihan sudah aktif; WhatsApp belum.)
+- Apakah tenant `inactive` boleh tetap membuka halaman langganan? (Implementasi saat ini: boleh, seperti `suspended`, agar akses dapat dipulihkan.)
+- Apakah denda keterlambatan diperlukan? (Implementasi saat ini: tidak ada; tenant disuspend otomatis setelah masa tenggang dan dipulihkan saat pembayaran dikonfirmasi.)
+- Sandbox Xendit dengan kredensial pemilik belum diuji; automated test memakai HTTP fake dan callback token buatan.

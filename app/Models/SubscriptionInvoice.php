@@ -12,13 +12,19 @@ class SubscriptionInvoice extends Model
 {
     use BelongsToTenant, HasFactory;
 
-    public const STATUS_UNPAID = 'unpaid';
+    public const STATUS_PENDING = 'pending';
 
-    public const STATUS_PENDING_VERIFICATION = 'pending_verification';
+    public const STATUS_AWAITING_PAYMENT = 'awaiting_payment';
 
     public const STATUS_PAID = 'paid';
 
-    public const STATUS_REJECTED = 'rejected';
+    public const STATUS_FAILED = 'failed';
+
+    public const STATUS_EXPIRED = 'expired';
+
+    public const STATUS_CANCELED = 'canceled';
+
+    public const STATUS_REFUNDED = 'refunded';
 
     /**
      * @var list<string>
@@ -34,6 +40,7 @@ class SubscriptionInvoice extends Model
         'due_at',
         'status',
         'rejection_note',
+        'reminder_sent_at',
     ];
 
     /**
@@ -46,6 +53,7 @@ class SubscriptionInvoice extends Model
             'period_start' => 'datetime',
             'period_end' => 'datetime',
             'due_at' => 'datetime',
+            'reminder_sent_at' => 'datetime',
         ];
     }
 

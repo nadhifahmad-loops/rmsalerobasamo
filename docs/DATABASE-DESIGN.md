@@ -271,13 +271,13 @@ Satu record per tenant (`tenant_id` unique):
 - `id`
 - `tenant_id` unique FK tenants (`RESTRICT`)
 - `plan_id` FK subscription_plans (`RESTRICT`)
-- `status` (`trial`, `active`, `past_due`, `cancelled`, `expired`; default `trial`)
+- `status` (`trialing`, `active`, `past_due`, `expired`, `canceled`, `suspended`; default `trialing`)
 - `trial_ends_at` nullable
-- `current_period_start`, `current_period_end` nullable
+- `current_period_start`, `current_period_end`, `grace_until` nullable
 - `grandfathered` (default false)
 - `cancelled_at` nullable
 - `created_at`, `updated_at`
-- Index: `(status, current_period_end)`, `(status, trial_ends_at)`
+- Index: `(status, current_period_end)`, `(status, trial_ends_at)`, `(status, grace_until)`
 
 Tenant lama memakai `grandfathered = true` dan tidak diproses generator invoice. `current_period_*` diisi dari invoice yang disetujui, bukan dari periode baru gratis.
 
@@ -290,8 +290,8 @@ Tenant lama memakai `grandfathered = true` dan tidak diproses generator invoice.
 - `invoice_number` unique
 - `plan_name` — snapshot nama paket
 - `amount` BIGINT UNSIGNED — snapshot nominal
-- `period_start`, `period_end`, `due_at` (dateTime)
-- `status` (`unpaid`, `pending_verification`, `paid`, `rejected`; default `unpaid`)
+- `period_start`, `period_end`, `due_at`, `reminder_sent_at` (dateTime)
+- `status` (`pending`, `awaiting_payment`, `paid`, `failed`, `expired`, `canceled`, `refunded`; default `pending`)
 - `rejection_note` nullable
 - `created_at`, `updated_at`
 - Unique `(subscription_id, period_start)`; index `(tenant_id, status)`
@@ -307,20 +307,58 @@ Terpisah dari tabel `payments` POS; tidak menyimpan `order_id`:
 - `invoice_id` FK subscription_invoices (`RESTRICT`)
 - `payment_number` unique
 - `amount` BIGINT UNSIGNED — selalu diisi backend dari `subscription_invoices.amount`
-- `payment_method` (default `TRANSFER`; pembayaran Midtrans memakai `MIDTRANS`)
-- `gateway` nullable (`midtrans`), `gateway_order_id` unique nullable — ID pesanan yang dikirim ke gateway
+- `payment_method` default lama `TRANSFER`; konfirmasi otomatis memakai `xendit`/`midtrans` pada kolom `gateway`
+- `gateway` nullable (`xendit`, `midtrans`), `gateway_order_id` unique nullable — referensi yang dikirim ke gateway
+- `gateway_checkout_id` unique nullable — ID Payment Session Xendit
 - `gateway_reference` unique nullable — ID transaksi gateway setelah dikonfirmasi
-- `gateway_status` nullable, `gateway_redirect_url` nullable
-- `proof_path` nullable — hanya untuk bukti manual lama yang masih tersimpan sebagai histori
+- `gateway_status` nullable, `gateway_checked_at` nullable, `gateway_redirect_url` nullable
+- `proof_path` nullable — hanya histori manual lama, tidak dipakai alur baru
 - `note` nullable
-- `status` (`pending`, `paid`, `rejected`; default `pending`)
+- `status` (`pending`, `paid`, `failed`, `expired`, `canceled`, `refunded`; default `pending`)
 - `submitted_at`, `verified_at`, `paid_at` nullable
 - `verified_by` nullable FK users (`NULL ON DELETE`; null untuk konfirmasi otomatis)
 - `rejection_reason` nullable
 - `created_at`, `updated_at`
 - Index: `(tenant_id, status)`, `(invoice_id, status)`, `(gateway, status)`, `paid_at`; unique `gateway_order_id` dan `gateway_reference`
 
-`gateway_order_id` unik per percobaan. Unique `gateway_reference` dan status terminal mencegah webhook berulang membuat payment ganda. Pembayaran yang gagal tetap dipertahankan sebagai histori; pembayaran ulang membuat baris baru dengan `gateway_order_id` berbeda.
+`gateway_order_id` unik per percobaan. Unique `gateway_checkout_id` dan `gateway_reference` serta status terminal mencegah webhook berulang membuat payment ganda. Pembayaran yang gagal tetap dipertahankan sebagai histori; pembayaran ulang membuat baris baru dengan `gateway_order_id` berbeda.
+
+Status lama dipetakan oleh migrasi `2026_11_30_000001`: `trial→trialing`, `cancelled→canceled`, invoice `unpaid→pending`, `pending_verification→awaiting_payment`, `rejected→failed`, dan payment `rejected→failed`. Tabel lama tetap dipakai; tidak ada pembuatan tabel baru untuk status.
+
+### payment_gateway_transactions
+
+Jejak transaksi gateway untuk rekonsiliasi. Tidak menyimpan payload mentah, kartu, atau CVV.
+
+- `id`
+- `tenant_id`, `subscription_payment_id` nullable FK (`NULL ON DELETE`)
+- `gateway`, `reference_id`, `type`, `status`
+- `gateway_transaction_id`, `gateway_checkout_id`, `channel`, `currency` nullable
+- `amount` BIGINT UNSIGNED nullable, `occurred_at` nullable
+- `created_at`, `updated_at`
+- Unique `(gateway, reference_id, type)`; index `(gateway, status)` dan `gateway_transaction_id`
+
+### payment_webhook_events
+
+Event log webhook untuk deduplikasi, audit, dan diagnosis. Tidak menyimpan payload penuh.
+
+- `id`
+- `gateway`, `event_key` unique, `event_type`, `resource_id` nullable
+- `tenant_id`, `subscription_payment_id` nullable FK (`NULL ON DELETE`)
+- `status` (`processing`, `processed`, `ignored`, `rejected`, `failed`)
+- `gateway_status`, `currency`, `amount`, `response_code`, `error_message`, `received_at`, `processed_at` nullable
+- `created_at`, `updated_at`
+- Index `(gateway, status)` dan `(subscription_payment_id, created_at)`
+
+### platform_settings
+
+Konfigurasi platform yang diubah Super Admin.
+
+- `id`
+- `key` unique — `billing.grace_days` menjadi kunci masa tenggang
+- `value` nullable
+- `created_at`, `updated_at`
+
+Nilai default masa tenggang berasal dari `BILLING_GRACE_DAYS` (5 hari) dan dibatasi 1–30 hari oleh aplikasi.
 
 ### audit_logs
 

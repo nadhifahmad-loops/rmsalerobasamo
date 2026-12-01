@@ -2,26 +2,28 @@
 
 namespace App\Services;
 
+use App\Services\Gateways\GatewayCheckout;
+use App\Services\Gateways\GatewayCheckoutRequest;
+use App\Services\Gateways\GatewayStatus;
+use App\Services\Gateways\PaymentGateway;
 use Illuminate\Support\Facades\Http;
 use RuntimeException;
 
 /**
- * Satu-satunya tempat yang berbicara dengan Midtrans. Kredensial dibaca dari
- * konfigurasi dan tidak pernah dikirim ke browser atau ditulis ke log.
+ * Adapter Midtrans. Disimpan sebagai implementasi kedua untuk membuktikan
+ * bahwa logika tagihan tidak terikat pada provider tertentu.
  */
-final class MidtransGateway
+final class MidtransGateway implements PaymentGateway
 {
     private const GATEWAY_NAME = 'midtrans';
 
-    private const SUCCESS_STATUSES = ['settlement', 'capture'];
+    private readonly string $serverKey;
 
-    private const FAILURE_STATUSES = ['expire', 'cancel', 'deny'];
+    private readonly string $apiUrl;
 
-    private string $serverKey;
+    private readonly string $snapUrl;
 
-    private string $snapUrl;
-
-    private string $apiUrl;
+    private readonly ?string $merchantId;
 
     public function __construct()
     {
@@ -32,9 +34,11 @@ final class MidtransGateway
         }
 
         $production = (bool) config('services.midtrans.is_production');
+        $merchantId = (string) config('services.midtrans.merchant_id');
         $this->serverKey = $serverKey;
-        $this->snapUrl = $production ? 'https://app.midtrans.com' : 'https://app.sandbox.midtrans.com';
         $this->apiUrl = $production ? 'https://api.midtrans.com' : 'https://api.sandbox.midtrans.com';
+        $this->snapUrl = $production ? 'https://app.midtrans.com' : 'https://app.sandbox.midtrans.com';
+        $this->merchantId = $merchantId !== '' ? $merchantId : null;
     }
 
     public function name(): string
@@ -42,26 +46,24 @@ final class MidtransGateway
         return self::GATEWAY_NAME;
     }
 
-    /**
-     * @return array{redirect_url: string}
-     */
-    public function createCharge(string $orderId, int $amount, string $planName, string $customerName): array
+    public function createCheckout(GatewayCheckoutRequest $request): GatewayCheckout
     {
         $response = Http::withBasicAuth($this->serverKey, '')
             ->timeout(15)
             ->post($this->snapUrl.'/v1/transactions', [
                 'transaction_details' => [
-                    'order_id' => $orderId,
-                    'gross_amount' => $amount,
+                    'order_id' => $request->referenceId,
+                    'gross_amount' => $request->amount,
                 ],
                 'item_details' => [[
-                    'id' => $orderId,
-                    'name' => $planName,
-                    'price' => $amount,
+                    'id' => $request->referenceId,
+                    'name' => $request->description,
+                    'price' => $request->amount,
                     'quantity' => 1,
                 ]],
                 'customer_details' => [
-                    'first_name' => $customerName,
+                    'first_name' => $request->customerName,
+                    'email' => $request->customerEmail,
                 ],
                 'expiry' => [
                     'unit' => 'hours',
@@ -73,26 +75,56 @@ final class MidtransGateway
             throw new RuntimeException('Midtrans menolak permintaan pembayaran (HTTP '.$response->status().').');
         }
 
-        $redirectUrl = (string) $response->json('redirect_url');
+        $redirectUrl = (string) ($response->json('redirect_url') ?? '');
 
         if ($redirectUrl === '') {
             throw new RuntimeException('Midtrans tidak mengembalikan redirect_url.');
         }
 
-        return ['redirect_url' => $redirectUrl];
+        return new GatewayCheckout($request->referenceId, $redirectUrl);
     }
 
-    /**
-     * @param  array<string, mixed>  $payload
-     */
-    public function verifyNotification(array $payload): bool
+    public function fetchStatus(string $checkoutId, string $referenceId): ?GatewayStatus
+    {
+        $response = Http::withBasicAuth($this->serverKey, '')
+            ->timeout(15)
+            ->get($this->apiUrl.'/v2/'.rawurlencode($checkoutId).'/status');
+
+        if ($response->notFound()) {
+            return null;
+        }
+
+        if (! $response->successful()) {
+            throw new RuntimeException('Gagal memeriksa status Midtrans (HTTP '.$response->status().').');
+        }
+
+        $data = $response->json();
+
+        return is_array($data) ? $this->parseWebhook($data) : null;
+    }
+
+    public function verifyWebhook(array $payload, array $headers): bool
     {
         $orderId = (string) ($payload['order_id'] ?? '');
         $statusCode = (string) ($payload['status_code'] ?? '');
         $grossAmount = (string) ($payload['gross_amount'] ?? '');
         $signature = (string) ($payload['signature_key'] ?? '');
 
-        if ($signature === '') {
+        if ($signature === '' || ! in_array($statusCode, ['00', '200'], true)) {
+            return false;
+        }
+
+        if ($this->merchantId !== null) {
+            $merchantId = (string) ($payload['merchant_id'] ?? '');
+
+            if ($merchantId === '' || ! hash_equals($this->merchantId, $merchantId)) {
+                return false;
+            }
+        }
+
+        $currency = strtoupper((string) ($payload['currency'] ?? 'IDR'));
+
+        if ($currency !== 'IDR') {
             return false;
         }
 
@@ -101,93 +133,64 @@ final class MidtransGateway
         return hash_equals($expected, $signature);
     }
 
-    /**
-     * @return array<string, mixed>|null
-     */
-    public function fetchStatus(string $orderId): ?array
+    public function parseWebhook(array $payload): ?GatewayStatus
     {
-        $response = Http::withBasicAuth($this->serverKey, '')
-            ->timeout(15)
-            ->get($this->apiUrl.'/v2/'.rawurlencode($orderId).'/status');
+        $status = (string) ($payload['transaction_status'] ?? '');
+        $reference = $this->nullableString($payload['transaction_id'] ?? null);
+        $amount = $this->nullableInt($payload['gross_amount'] ?? null);
+        $channel = $this->nullableString($payload['payment_type'] ?? null);
+        $message = $this->nullableString($payload['status_message'] ?? null);
 
-        if (! $response->successful()) {
+        $normalized = match ($status) {
+            'settlement' => GatewayStatus::SUCCEEDED,
+            'capture' => ($payload['fraud_status'] ?? 'accept') === 'accept'
+                ? GatewayStatus::SUCCEEDED
+                : GatewayStatus::FAILED,
+            'expire' => GatewayStatus::EXPIRED,
+            'cancel', 'deny' => GatewayStatus::FAILED,
+            'refund' => GatewayStatus::REFUNDED,
+            'pending' => GatewayStatus::PENDING,
+            default => null,
+        };
+
+        if ($normalized === null) {
             return null;
         }
 
-        $data = $response->json();
-
-        return is_array($data) ? $data : null;
+        return new GatewayStatus(
+            referenceId: $this->nullableString($payload['order_id'] ?? null),
+            status: $normalized,
+            transactionId: $reference,
+            checkoutId: $this->nullableString($payload['order_id'] ?? null),
+            amount: $amount,
+            currency: strtoupper((string) ($payload['currency'] ?? 'IDR')),
+            channel: $channel,
+            message: $message,
+            rawStatus: $status,
+        );
     }
 
-    /**
-     * @param  array<string, mixed>  $payload
-     */
-    public function orderId(array $payload): string
+    public function webhookEventKey(array $payload): string
     {
-        return (string) ($payload['order_id'] ?? '');
+        $identity = [
+            $this->name(),
+            (string) ($payload['order_id'] ?? ''),
+            (string) ($payload['transaction_id'] ?? ''),
+            (string) ($payload['transaction_status'] ?? ''),
+            (string) ($payload['status_code'] ?? ''),
+            (string) ($payload['signature_key'] ?? ''),
+        ];
+
+        return hash('sha256', implode('|', $identity));
     }
 
-    /**
-     * @param  array<string, mixed>  $payload
-     */
-    public function amount(array $payload): ?int
+    private function nullableString(mixed $value): ?string
     {
-        $value = $payload['gross_amount'] ?? null;
-
-        if (! is_string($value) && ! is_int($value) && ! is_float($value)) {
-            return null;
-        }
-
-        return (int) $value;
+        return is_scalar($value) && (string) $value !== '' ? (string) $value : null;
     }
 
-    /**
-     * @param  array<string, mixed>  $payload
-     */
-    public function status(array $payload): string
+    private function nullableInt(mixed $value): ?int
     {
-        return (string) ($payload['transaction_status'] ?? '');
-    }
-
-    /**
-     * @param  array<string, mixed>  $payload
-     */
-    public function isSuccess(array $payload): bool
-    {
-        $status = $this->status($payload);
-
-        if ($status === 'capture') {
-            return ($payload['fraud_status'] ?? 'accept') === 'accept';
-        }
-
-        return in_array($status, self::SUCCESS_STATUSES, true);
-    }
-
-    /**
-     * @param  array<string, mixed>  $payload
-     */
-    public function isFailure(array $payload): bool
-    {
-        return in_array($this->status($payload), self::FAILURE_STATUSES, true);
-    }
-
-    /**
-     * @param  array<string, mixed>  $payload
-     */
-    public function reference(array $payload): ?string
-    {
-        $reference = $payload['transaction_id'] ?? null;
-
-        return is_scalar($reference) && (string) $reference !== '' ? (string) $reference : null;
-    }
-
-    /**
-     * @param  array<string, mixed>  $payload
-     */
-    public function message(array $payload): ?string
-    {
-        $message = $payload['status_message'] ?? null;
-
-        return is_string($message) && $message !== '' ? $message : null;
+        return is_numeric($value) ? (int) $value : null;
     }
 }

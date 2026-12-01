@@ -1,22 +1,24 @@
 import { Badge } from '@/components/ui/badge';
 
 const STATUS_LABEL: Record<string, string> = {
-    trial: 'Trial',
+    trialing: 'Trial',
     active: 'Aktif',
     past_due: 'Menunggu bayar',
-    cancelled: 'Dibatalkan',
-    unpaid: 'Belum dibayar',
-    pending_verification: 'Menunggu pembayaran',
-    paid: 'Lunas',
-    rejected: 'Ditolak',
-    pending: 'Menunggu konfirmasi',
+    expired: 'Berakhir',
+    canceled: 'Dibatalkan',
     suspended: 'Ditangguhkan',
+    pending: 'Belum dibayar',
+    awaiting_payment: 'Menunggu pembayaran',
+    paid: 'Lunas',
+    failed: 'Gagal',
+    refunded: 'Direfund',
     inactive: 'Nonaktif',
 };
 
 export function StatusBadge({ status }: { status: string }) {
-    const variant =
-        status === 'paid' || status === 'active' ? 'default' : status === 'rejected' || status === 'cancelled' ? 'destructive' : 'secondary';
+    const positive = status === 'paid' || status === 'active';
+    const negative = ['failed', 'expired', 'canceled', 'suspended', 'refunded'].includes(status);
+    const variant = positive ? 'default' : negative ? 'destructive' : 'secondary';
 
     return <Badge variant={variant}>{STATUS_LABEL[status] ?? status}</Badge>;
 }

@@ -52,7 +52,7 @@ export default function PlatformInvoiceDetail({ invoice }: { invoice: Subscripti
                         <CardTitle className="text-base">Pembayaran</CardTitle>
                     </CardHeader>
                     <CardContent className="space-y-3 text-sm">
-                        <p className="text-muted-foreground">Pembayaran dikonfirmasi otomatis oleh Midtrans.</p>
+                        <p className="text-muted-foreground">Pembayaran dikonfirmasi otomatis oleh webhook gateway.</p>
                         {invoice.payments?.length === 0 || !invoice.payments ? (
                             <p className="text-muted-foreground">Tenant belum memulai pembayaran.</p>
                         ) : (
@@ -61,7 +61,11 @@ export default function PlatformInvoiceDetail({ invoice }: { invoice: Subscripti
                                     <p className="font-medium">{payment.payment_number}</p>
                                     <p>
                                         <span className="text-muted-foreground">Gateway: </span>
-                                        {payment.gateway === 'midtrans' ? 'Midtrans' : payment.payment_method}
+                                        {payment.gateway === 'xendit'
+                                            ? 'Xendit'
+                                            : payment.gateway === 'midtrans'
+                                              ? 'Midtrans'
+                                              : payment.payment_method}
                                     </p>
                                     <p>
                                         <span className="text-muted-foreground">Nominal: </span>
@@ -78,11 +82,6 @@ export default function PlatformInvoiceDetail({ invoice }: { invoice: Subscripti
                                     <StatusBadge status={payment.status} />
                                     {payment.paid_at && <p>Dikonfirmasi: {formatDate(payment.paid_at)}</p>}
                                     {payment.rejection_reason && <p>Alasan: {payment.rejection_reason}</p>}
-                                    {payment.proof_url && (
-                                        <a href={payment.proof_url} target="_blank" rel="noreferrer" className="block underline">
-                                            Lihat bukti lama
-                                        </a>
-                                    )}
                                 </div>
                             ))
                         )}

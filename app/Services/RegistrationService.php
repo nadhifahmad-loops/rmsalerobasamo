@@ -67,7 +67,7 @@ final class RegistrationService
 
                 Subscription::query()->create([
                     'plan_id' => $plan->id,
-                    'status' => Subscription::STATUS_TRIAL,
+                    'status' => Subscription::STATUS_TRIALING,
                     'trial_ends_at' => now()->addMonths((int) config('pos.billing.trial_months', 1)),
                     'grandfathered' => false,
                 ]);

@@ -58,7 +58,7 @@ it('membuat tenant owner dan trial satu bulan secara atomik saat registrasi', fu
         ->and($owner->password)->not->toBe('PasswordBaru123!')
         ->and(Hash::check('PasswordBaru123!', $owner->password))->toBeTrue()
         ->and($setting->business_name)->toBe('Kedai Baru')
-        ->and($subscription->status)->toBe(Subscription::STATUS_TRIAL)
+        ->and($subscription->status)->toBe(Subscription::STATUS_TRIALING)
         ->and($subscription->grandfathered)->toBeFalse()
         ->and($subscription->trial_ends_at->toDateString())->toBe('2026-12-28')
         ->and($subscription->plan_id)->toBe($plan->id);

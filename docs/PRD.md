@@ -12,7 +12,7 @@
 
 Aplikasi Point of Sale (POS) berbasis web untuk mendukung pencatatan pesanan, pengelolaan meja, pembayaran, struk, shift kasir, dan laporan penjualan rumah makan Padang.
 
-Produk dikembangkan sebagai platform POS multi-tenant: satu deployment melayani beberapa rumah makan dengan data yang terisolasi, masa trial satu bulan, paket langganan, dan billing Midtrans yang dikonfirmasi lewat webhook/rekonsiliasi. Alur POS inti tetap menjadi sumber omzet; pembayaran langganan adalah produk terpisah dan tidak masuk laporan penjualan usaha.
+Produk dikembangkan sebagai platform POS multi-tenant: satu deployment melayani beberapa rumah makan dengan data yang terisolasi, masa trial satu bulan, paket langganan, dan billing langganan memakai Xendit melalui *Standard Automated Payment* yang dikonfirmasi lewat webhook dan rekonsiliasi API. Midtrans tetap tersedia sebagai adapter alternatif. Alur POS inti tetap menjadi sumber omzet; pembayaran langganan adalah produk terpisah dan tidak masuk laporan penjualan usaha.
 
 Sistem harus dapat digunakan melalui desktop, tablet, dan smartphone. Pada layar mobile, pengalaman harus dirancang menyerupai aplikasi mobile dengan navigasi dan interaksi yang sesuai layar sentuh.
 
@@ -76,10 +76,10 @@ Untuk MVP, Owner dapat menggunakan permission Admin bila pemilik belum memerluka
 ### Super Admin (akun platform)
 
 Dapat:
-- Mengakses dashboard platform di `/platform` dengan metrik MRR, pendapatan langganan, jumlah tenant, status subscription, dan invoice menunggu verifikasi.
+- Mengakses dashboard platform di `/platform` dengan metrik MRR, pendapatan langganan, jumlah tenant, status subscription, dan invoice menunggu pembayaran.
 - Mengelola katalog paket (nama, kode, harga, interval, status aktif, urutan).
-- Melihat daftar tenant, detail tenant, dan invoice seluruh tenant.
-- Menyetujui atau menolak bukti pembayaran subscription.
+- Melihat daftar tenant, detail tenant, dan invoice seluruh tenant beserta status gateway.
+- Mengubah masa tenggang tagihan dan melihat konfigurasi gateway di `/platform/billing-settings`.
 - Mengubah status tenant (`active`, `suspended`, `inactive`).
 
 Tidak dapat:
@@ -113,7 +113,7 @@ Tidak dapat:
 - Penggabungan/pemindahan meja.
 - Floor plan drag-and-drop.
 - Multi-cabang.
-- Integrasi payment gateway/QRIS otomatis untuk pembayaran order POS (tagihan langganan platform memakai Midtrans, lihat §7.2).
+- Integrasi payment gateway/QRIS otomatis untuk pembayaran order POS (tagihan langganan platform memakai Xendit, lihat §7.2).
 - Order online dan QR ordering.
 - Program loyalitas/CRM.
 - Offline transaction synchronization.
@@ -305,8 +305,8 @@ Browser modern desktop, Android, dan iOS. Halaman operasional utama harus dapat 
 - Tenant hanya melihat dan mengubah datanya sendiri, termasuk tagihan dan riwayat pembayaran.
 - Tenant lama tetap aktif dan grandfathered: tanpa countdown trial dan tanpa tagihan otomatis.
 - Invoice pertama dibuat otomatis setelah trial berakhir, paling banyak satu invoice per periode.
-- Owner/admin tenant dapat memulai pembayaran Midtrans; nominal charge diambil backend dari invoice, bukan dari form.
-- Webhook terverifikasi dan rekonsiliasi Status API mengubah status payment/invoice secara idempoten; signature salah dan nominal tidak cocok ditolak; seluruh konfirmasi diaudit tanpa akun login.
+- Owner/admin tenant dapat memulai Xendit Payment Session; nominal dan metadata diambil backend dari invoice, bukan dari form.
+- Webhook terverifikasi dan rekonsiliasi API gateway mengubah status payment/invoice secara idempoten; callback token, referensi, nominal, dan mata uang divalidasi; seluruh konfirmasi diaudit tanpa akun login.
 - Pembayaran yang dikonfirmasi mengaktifkan langganan untuk periode pada invoice, bukan periode baru gratis.
 - MRR hanya menghitung subscription `active`; pendapatan hanya menghitung pembayaran subscription `paid`.
 - Area `/platform` hanya dapat diakses akun yang terdaftar sebagai Super Admin, bukan role owner.
@@ -328,30 +328,33 @@ Keputusan yang sudah dikonfirmasi pemilik:
 ### 7.1 Registrasi dan trial (Phase 2)
 
 - Halaman `/register` tersedia untuk tamu dan menampilkan paket aktif yang diinput Super Admin.
-- Registrasi wajib memilih paket. Proses membuat tenant, `business_settings`, akun owner dengan role `owner`, dan subscription `trial` dalam satu database transaction.
+- Registrasi wajib memilih paket. Proses membuat tenant, `business_settings`, akun owner dengan role `owner`, dan subscription `trialing` dalam satu database transaction.
 - Trial berlaku satu bulan kalender sejak tanggal registrasi (`trial_ends_at`); sisa trial tidak hangus bila tenant membayar lebih awal.
 - Registrasi berhasil langsung login sebagai owner dan mengarahkan ke `dashboard`.
 - Nama usaha, jenis usaha, nama owner, username, email, telepon, dan password divalidasi server-side.
 
-### 7.2 Paket, invoice, dan billing Midtrans (Phase 2 dan Phase 3)
+### 7.2 Paket, invoice, dan billing otomatis Xendit (Phase 2 dan Phase 3)
 
 - Katalog paket platform-wide dikelola Super Admin; harga per periode disimpan sebagai integer Rupiah.
-- Subscription memiliki status `trial`, `active`, `past_due`, `cancelled`, dan `expired`, serta flag `grandfathered`.
+- Subscription memiliki status `trialing`, `active`, `past_due`, `expired`, `canceled`, dan `suspended`, serta flag `grandfathered`.
 - Command `subscriptions:generate-invoices` dijalankan harian pada `01:00 Asia/Jakarta` dengan `withoutOverlapping()`. Untuk subscription non-grandfathered yang trial/periode berakhir, command membuat satu invoice untuk periode tersebut dan menandai subscription `past_due`.
-- Invoice menyimpan snapshot nama paket dan nominal, periode, jatuh tempo, status `unpaid`/`pending_verification`/`paid`/`rejected`, serta catatan penolakan. Unique constraint `(subscription_id, period_start)` mencegah invoice ganda walaupun scheduler dijalankan dua kali.
-- Pemilik menyetujui penggantian alur transfer manual dengan Midtrans. Hanya owner/admin tenant yang boleh memulai pembayaran di `/subscription`; nominal selalu diambil dari database.
-- Webhook Midtrans diverifikasi dengan signature dan nominal invoice. `settlement` mengaktifkan langganan untuk periode invoice; `expire`/`cancel`/`deny` mengubah invoice menjadi `rejected` dan tenant dapat mencoba lagi.
-- Super Admin di `/platform/invoices` hanya melihat riwayat dan status gateway; tidak lagi menyetujui atau menolak pembayaran secara manual.
-- `subscriptions:reconcile-midtrans` berjalan tiap jam dengan `withoutOverlapping()` sebagai jalur konfirmasi utama sebelum ada URL publik untuk webhook.
+- Invoice menyimpan snapshot nama paket dan nominal, periode, jatuh tempo, dan status `pending`, `awaiting_payment`, `paid`, `failed`, `expired`, `canceled`, atau `refunded`. Unique constraint `(subscription_id, period_start)` mencegah invoice ganda walaupun scheduler dijalankan dua kali.
+- Hanya owner/admin tenant yang boleh memulai pembayaran di `/subscription`. Backend membuat Xendit Payment Session, mengirim `reference_id`, `amount`, `currency`, dan `country` dari database, lalu mengarahkan browser ke `payment_link_url`; browser tidak menentukan nominal.
+- Webhook `POST /billing/xendit/notify` diverifikasi dengan header `x-callback-token` dan `business_id`. Event `payment_session.completed`/`payment.capture`, `payment_session.expired`/`payment.failure`, dan `refund.succeeded` diterapkan secara idempoten setelah referensi, nominal, dan mata uang dicocokkan dengan invoice. Setiap event dicatat di `payment_webhook_events`.
+- Konfirmasi lunas mengubah payment dan invoice menjadi `paid`, mengaktifkan subscription untuk periode pada invoice, dan memulihkan tenant `suspended`. Tidak ada periode gratis tambahan.
+- `subscriptions:reconcile-gateway --gateway=xendit` berjalan tiap jam dengan `withoutOverlapping()` untuk sinkronisasi status yang tertunda lewat `GET /sessions/{session_id}` bila webhook tidak diterima.
+- `subscriptions:process-lifecycle` berjalan harian pada `02:00 Asia/Jakarta`: mengirim pengingat, menjalankan masa tenggang bawaan 5 hari yang dapat diubah Super Admin, lalu menandai subscription `expired` dan tenant `suspended` tanpa menghapus data.
+- Email invoice terbit, pengingat, sukses, gagal, dan akhir masa tenggang dikirim ke owner/admin tenant, tenant email, dan Super Admin. Kegagalan email dicatat tetapi tidak membatalkan konfirmasi gateway.
+- Super Admin di `/platform/invoices` hanya melihat riwayat dan status gateway; tidak ada alur unggah bukti maupun approve/reject manual.
 - Pembayaran subscription disimpan di `subscription_payments`, terpisah dari tabel `payments` POS, dan tidak memengaruhi omzet/laporan penjualan.
 
 ### 7.3 Dashboard platform (Phase 2)
 
-- `/platform` memuat ringkasan MRR, pendapatan, jumlah tenant, status subscription, dan invoice pending.
-- Halaman paket, tenant, dan invoice tersedia hanya untuk Super Admin.
+- `/platform` memuat ringkasan MRR, pendapatan, jumlah tenant, status subscription, dan invoice `awaiting_payment`.
+- Halaman paket, tenant, invoice, dan pengaturan tagihan tersedia hanya untuk Super Admin.
 - Status tenant dapat diubah; tenant `suspended`/`inactive` tetap dapat mengakses pengaturan akun dan halaman langganan, tetapi tidak memakai area POS atau mengubah data bisnis.
 
-Belum termasuk: auto-debit kartu/recurring penuh, prorata, upgrade/downgrade paket di tengah periode, denda, dan notifikasi email tagihan.
+Belum termasuk: auto-debit kartu/recurring penuh, prorata, upgrade/downgrade paket di tengah periode, dan denda. Notifikasi email tagihan sudah termasuk pada scope saat ini.
 
 ## 8. Asumsi yang perlu dikonfirmasi
 
@@ -366,6 +369,6 @@ Dokumen menggunakan asumsi berikut sampai pemilik mengonfirmasi:
 8. Transaksi membutuhkan koneksi internet dan tidak dapat diselesaikan offline.
 9. Satu order menggunakan satu metode pembayaran pada MVP.
 10. Kasir perlu membuka shift sebelum mencatat transaksi; validasi kebijakan ini dengan pemilik. Implementasi Phase 5 belum mewajibkannya—order tanpa shift aktif tetap dicatat dengan `shift_id = null`.
-11. Tenant suspended/inactive masih boleh mengubah profil dan password akunnya serta mengirim bukti pembayaran di `/subscription`, tetapi tidak boleh memakai area POS atau mengubah data bisnis. Pengecualian `/subscription` diperlukan agar tenant dapat memulihkan akses. Konfirmasi jika kebijaksanaan yang lebih ketat diinginkan.
+11. Tenant suspended/inactive masih boleh mengubah profil dan password akunnya serta membuka `/subscription` untuk memulai pembayaran gateway, tetapi tidak boleh memakai area POS atau mengubah data bisnis. Pengecualian `/subscription` diperlukan agar tenant dapat memulihkan akses. Konfirmasi jika kebijaksanaan yang lebih ketat diinginkan.
 
 Perbarui dokumen jika jawaban pemilik berbeda. Jangan diam-diam mengubah perilaku aplikasi.

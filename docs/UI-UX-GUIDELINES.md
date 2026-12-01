@@ -132,6 +132,16 @@ Catatan implementasi Phase 5: halaman takeaway dan detail order memakai layout s
 - Grid memakai satu kolom di layar kecil, dua kolom pada `sm`, dan tiga kolom hanya ketika ruang katalog cukup lebar.
 - Thumbnail keranjang lebih kecil dari foto katalog dan tidak boleh membuat daftar item terlalu padat.
 
+### 4.10 Langganan dan billing platform
+
+- Tampilkan status dengan teks, bukan warna saja: invoice `pending`, `awaiting_payment`, `paid`, `failed`, `expired`, `canceled`, `refunded`; subscription `trialing`, `active`, `past_due`, `expired`, `canceled`, `suspended`.
+- Tombol utama pada invoice yang dapat dibayar adalah "Bayar Sekarang". Sembunyikan tombol pada status terminal dan berikan alasan singkat mengapa tidak tersedia.
+- Jangan tampilkan form unggah bukti, approve, atau reject. Konfirmasi berasal dari webhook/rekonsiliasi gateway.
+- Tampilkan nomor invoice, nominal, periode, jatuh tempo, status, riwayat percobaan, dan status gateway. Jangan menampilkan kredensial, token, atau data kartu.
+- Tenant `suspended` tetap dapat membuka halaman langganan; jelaskan bahwa akses POS akan pulih otomatis setelah pembayaran dikonfirmasi.
+- Halaman pengaturan tagihan Super Admin memuat masa tenggang dalam hari dan status konfigurasi gateway/webhook tanpa menampilkan secret.
+- Sediakan state kosong, loading, error, dan sukses untuk setiap aksi pembayaran dan pembaruan pengaturan.
+
 ## 5. Design system
 
 Buat design tokens untuk:

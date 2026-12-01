@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\Platform\BillingSettingsController;
 use App\Http\Controllers\Platform\DashboardController;
 use App\Http\Controllers\Platform\InvoiceController;
 use App\Http\Controllers\Platform\PlanController;
@@ -24,4 +25,7 @@ Route::middleware(['auth', 'platform'])
 
         Route::get('invoices', [InvoiceController::class, 'index'])->name('invoices.index');
         Route::get('invoices/{invoice}', [InvoiceController::class, 'show'])->name('invoices.show');
+
+        Route::get('billing-settings', [BillingSettingsController::class, 'index'])->name('billing-settings.index');
+        Route::put('billing-settings', [BillingSettingsController::class, 'update'])->name('billing-settings.update');
     });

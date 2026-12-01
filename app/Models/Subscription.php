@@ -12,13 +12,17 @@ class Subscription extends Model
 {
     use BelongsToTenant, HasFactory;
 
-    public const STATUS_TRIAL = 'trial';
+    public const STATUS_TRIALING = 'trialing';
 
     public const STATUS_ACTIVE = 'active';
 
     public const STATUS_PAST_DUE = 'past_due';
 
-    public const STATUS_CANCELLED = 'cancelled';
+    public const STATUS_EXPIRED = 'expired';
+
+    public const STATUS_CANCELED = 'canceled';
+
+    public const STATUS_SUSPENDED = 'suspended';
 
     /**
      * @var list<string>
@@ -29,6 +33,7 @@ class Subscription extends Model
         'trial_ends_at',
         'current_period_start',
         'current_period_end',
+        'grace_until',
         'grandfathered',
         'cancelled_at',
     ];
@@ -42,6 +47,7 @@ class Subscription extends Model
             'trial_ends_at' => 'datetime',
             'current_period_start' => 'datetime',
             'current_period_end' => 'datetime',
+            'grace_until' => 'datetime',
             'grandfathered' => 'boolean',
             'cancelled_at' => 'datetime',
         ];

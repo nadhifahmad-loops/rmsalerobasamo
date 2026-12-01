@@ -3,7 +3,7 @@ import Heading from '@/components/heading';
 import { Button } from '@/components/ui/button';
 import { type SharedData } from '@/types';
 import { Head, Link, router, usePage } from '@inertiajs/react';
-import { LayoutGrid, LogOut, ReceiptText, Settings2, Users } from 'lucide-react';
+import { CreditCard, LayoutGrid, LogOut, ReceiptText, Settings2, Users } from 'lucide-react';
 
 interface PlatformLayoutProps {
     children: React.ReactNode;
@@ -20,6 +20,7 @@ export default function PlatformLayout({ children, title, description }: Platfor
         { title: 'Paket', url: route('platform.plans.index'), icon: Settings2 },
         { title: 'Tenant', url: route('platform.tenants.index'), icon: Users },
         { title: 'Tagihan', url: route('platform.invoices.index'), icon: ReceiptText },
+        { title: 'Tagihan & Gateway', url: route('platform.billing-settings.index'), icon: CreditCard },
     ];
 
     return (

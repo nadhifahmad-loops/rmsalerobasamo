@@ -3,15 +3,22 @@
 namespace App\Services;
 
 use App\Models\AuditLog;
+use App\Models\PaymentGatewayTransaction;
 use App\Models\Subscription;
 use App\Models\SubscriptionInvoice;
 use App\Models\SubscriptionPayment;
 use App\Models\Tenant;
+use App\Models\User;
+use App\Services\Gateways\GatewayCheckoutRequest;
+use App\Services\Gateways\GatewayStatus;
+use App\Services\Gateways\PaymentGateway;
+use App\Support\BillingSettings;
 use App\Support\TenantContext;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
+use RuntimeException;
 use Throwable;
 
 /**
@@ -21,12 +28,16 @@ use Throwable;
  */
 final class SubscriptionBillingService
 {
-    public function __construct(private readonly TenantContext $context) {}
+    public function __construct(
+        private readonly TenantContext $context,
+        private readonly SubscriptionNotificationService $notifications,
+        private readonly BillingSettings $settings,
+    ) {}
 
     /**
      * Bangkitkan invoice untuk trial yang habis dan periode aktif yang lewat.
-     * Dijalankan oleh scheduler; aman bila dijalankan dua kali karena ada
-     * unique constraint (subscription_id, period_start).
+     * Aman dijalankan dua kali karena ada unique constraint (subscription_id,
+     * period_start).
      *
      * @return array{created: int, failed: int}
      */
@@ -34,11 +45,15 @@ final class SubscriptionBillingService
     {
         $due = Subscription::withoutGlobalScope('tenant')
             ->with(['tenant', 'plan'])
-            ->where('status', '!=', Subscription::STATUS_CANCELLED)
+            ->whereNotIn('status', [
+                Subscription::STATUS_CANCELED,
+                Subscription::STATUS_EXPIRED,
+                Subscription::STATUS_SUSPENDED,
+            ])
             ->where('grandfathered', false)
             ->where(function ($query): void {
                 $query->where(function ($query): void {
-                    $query->where('status', Subscription::STATUS_TRIAL)
+                    $query->where('status', Subscription::STATUS_TRIALING)
                         ->whereNotNull('trial_ends_at')
                         ->where('trial_ends_at', '<=', now());
                 })->orWhere(function ($query): void {
@@ -72,11 +87,15 @@ final class SubscriptionBillingService
                             ->lockForUpdate()
                             ->firstOrFail();
 
-                        if ($locked->grandfathered || $locked->status === Subscription::STATUS_CANCELLED) {
+                        if ($locked->grandfathered || in_array($locked->status, [
+                            Subscription::STATUS_CANCELED,
+                            Subscription::STATUS_EXPIRED,
+                            Subscription::STATUS_SUSPENDED,
+                        ], true)) {
                             return false;
                         }
 
-                        $start = $locked->status === Subscription::STATUS_TRIAL
+                        $start = $locked->status === Subscription::STATUS_TRIALING
                             ? $locked->trial_ends_at?->copy()
                             : $locked->current_period_end?->copy();
 
@@ -102,13 +121,14 @@ final class SubscriptionBillingService
                             'period_start' => $start,
                             'period_end' => $end,
                             'due_at' => $start,
-                            'status' => SubscriptionInvoice::STATUS_UNPAID,
+                            'status' => SubscriptionInvoice::STATUS_PENDING,
                         ]);
 
                         $locked->update([
                             'status' => Subscription::STATUS_PAST_DUE,
                             'current_period_start' => $start,
                             'current_period_end' => $end,
+                            'grace_until' => $locked->grace_until ?? now()->addDays($this->settings->graceDays()),
                         ]);
 
                         AuditLog::record('subscription.invoice_generated', 'subscription_invoice', $invoice->id, [
@@ -116,6 +136,8 @@ final class SubscriptionBillingService
                             'invoice_number' => $invoice->invoice_number,
                             'amount' => $invoice->amount,
                         ]);
+
+                        $this->notifications->invoiceCreated($invoice);
 
                         return true;
                     } finally {
@@ -146,7 +168,7 @@ final class SubscriptionBillingService
      */
     public function initiateGatewayPayment(
         SubscriptionInvoice $invoice,
-        MidtransGateway $gateway,
+        PaymentGateway $gateway,
     ): array {
         $tenantId = $this->context->requireId();
 
@@ -157,48 +179,74 @@ final class SubscriptionBillingService
                 ->firstOrFail();
 
             if (! in_array($locked->status, [
-                SubscriptionInvoice::STATUS_UNPAID,
-                SubscriptionInvoice::STATUS_REJECTED,
+                SubscriptionInvoice::STATUS_PENDING,
+                SubscriptionInvoice::STATUS_FAILED,
+                SubscriptionInvoice::STATUS_EXPIRED,
             ], true)) {
                 throw ValidationException::withMessages([
                     'invoice' => 'Tagihan ini tidak menerima pembayaran baru.',
                 ]);
             }
 
-            $hasPending = SubscriptionPayment::query()
+            if (SubscriptionPayment::query()
                 ->where('invoice_id', $locked->id)
                 ->where('status', SubscriptionPayment::STATUS_PENDING)
-                ->exists();
-
-            if ($hasPending) {
+                ->exists()) {
                 throw ValidationException::withMessages([
                     'invoice' => 'Masih ada pembayaran yang menunggu konfirmasi.',
                 ]);
             }
 
-            $orderId = $locked->invoice_number.'-'.strtoupper(Str::random(6));
-            $charge = $gateway->createCharge(
-                $orderId,
-                $locked->amount,
-                $locked->plan_name,
-                Tenant::findOrFail($tenantId)->name,
-            );
+            $referenceId = $locked->invoice_number.'-'.strtoupper(Str::random(6));
+            $tenant = Tenant::findOrFail($tenantId);
+            $ownerEmail = User::query()->find($tenant->owner_user_id)?->email;
+            $returnUrls = config('billing.return_urls.'.$gateway->name(), []);
+
+            $checkout = $gateway->createCheckout(new GatewayCheckoutRequest(
+                referenceId: $referenceId,
+                amount: (int) $locked->amount,
+                currency: (string) config('billing.currency'),
+                description: 'Langganan '.$locked->plan_name.' '.$locked->invoice_number,
+                customerReference: 'tenant'.$tenantId,
+                customerName: $tenant->name,
+                customerEmail: $tenant->email ?: $ownerEmail,
+                returnUrl: is_array($returnUrls) ? ($returnUrls['success'] ?? null) : null,
+                cancelUrl: is_array($returnUrls) ? ($returnUrls['cancel'] ?? null) : null,
+                metadata: [
+                    'tenant_id' => $tenantId,
+                    'subscription_invoice_id' => $locked->id,
+                ],
+            ));
 
             $payment = SubscriptionPayment::query()->create([
                 'invoice_id' => $locked->id,
                 'payment_number' => $this->paymentNumber($tenantId),
                 'amount' => $locked->amount,
-                'payment_method' => SubscriptionPayment::METHOD_MIDTRANS,
+                'payment_method' => strtoupper($gateway->name()),
                 'gateway' => $gateway->name(),
-                'gateway_order_id' => $orderId,
-                'gateway_status' => 'pending',
-                'gateway_redirect_url' => $charge['redirect_url'],
+                'gateway_order_id' => $referenceId,
+                'gateway_checkout_id' => $checkout->checkoutId,
+                'gateway_status' => GatewayStatus::PENDING,
+                'gateway_redirect_url' => $checkout->redirectUrl,
                 'status' => SubscriptionPayment::STATUS_PENDING,
                 'submitted_at' => now(),
             ]);
 
+            PaymentGatewayTransaction::query()->create([
+                'tenant_id' => $tenantId,
+                'subscription_payment_id' => $payment->id,
+                'gateway' => $gateway->name(),
+                'reference_id' => $referenceId,
+                'gateway_checkout_id' => $checkout->checkoutId,
+                'type' => 'checkout',
+                'status' => GatewayStatus::PENDING,
+                'amount' => $locked->amount,
+                'currency' => config('billing.currency'),
+                'occurred_at' => $checkout->expiresAt,
+            ]);
+
             $locked->update([
-                'status' => SubscriptionInvoice::STATUS_PENDING_VERIFICATION,
+                'status' => SubscriptionInvoice::STATUS_AWAITING_PAYMENT,
                 'rejection_note' => null,
             ]);
 
@@ -209,62 +257,87 @@ final class SubscriptionBillingService
             ]);
 
             return [
-                'order_id' => $orderId,
-                'redirect_url' => $charge['redirect_url'],
+                'order_id' => $referenceId,
+                'redirect_url' => $checkout->redirectUrl,
             ];
         });
     }
 
     /**
-     * Terapkan status yang sudah diverifikasi gateway, baik dari webhook maupun
-     * dari job rekonsiliasi. Status terminal tidak boleh berubah lagi.
+     * Terapkan status tervalidasi dari webhook maupun rekonsiliasi. Status
+     * terminal tidak ditimpa kecuali refund setelah pembayaran lunas.
      */
     public function applyGatewayStatus(
         SubscriptionPayment $payment,
-        string $gatewayStatus,
-        bool $success,
-        bool $failure,
-        ?string $reference,
-        ?string $message,
+        GatewayStatus $status,
     ): SubscriptionPayment {
-        if (in_array($payment->status, [SubscriptionPayment::STATUS_PAID, SubscriptionPayment::STATUS_REJECTED], true)) {
-            return $payment;
-        }
+        return DB::transaction(function () use ($payment, $status): SubscriptionPayment {
+            $fresh = SubscriptionPayment::withoutGlobalScope('tenant')
+                ->whereKey($payment->id)
+                ->lockForUpdate()
+                ->firstOrFail();
 
-        $fresh = SubscriptionPayment::withoutGlobalScope('tenant')
-            ->whereKey($payment->id)
-            ->lockForUpdate()
-            ->firstOrFail();
+            $invoice = SubscriptionInvoice::withoutGlobalScope('tenant')
+                ->whereKey($fresh->invoice_id)
+                ->lockForUpdate()
+                ->firstOrFail();
 
-        if (in_array($fresh->status, [SubscriptionPayment::STATUS_PAID, SubscriptionPayment::STATUS_REJECTED], true)) {
-            return $fresh;
-        }
+            if ($fresh->status === SubscriptionPayment::STATUS_REFUNDED) {
+                return $fresh;
+            }
 
-        $invoice = SubscriptionInvoice::withoutGlobalScope('tenant')->findOrFail($fresh->invoice_id);
-        $gatewayData = [
-            'gateway_status' => $gatewayStatus,
-            'gateway_reference' => $reference,
-            'system_actor' => true,
-        ];
+            if ($fresh->status === SubscriptionPayment::STATUS_PAID) {
+                return $status->status === GatewayStatus::REFUNDED
+                    ? $this->refundLocked($invoice, $fresh, $status)
+                    : $fresh;
+            }
 
-        if ($success) {
-            $gatewayData['paid_at'] = now();
+            if ($fresh->status !== SubscriptionPayment::STATUS_PENDING) {
+                return $fresh;
+            }
 
-            return $this->approvePayment($invoice, (int) $fresh->id, $gatewayData);
-        }
+            $updates = $this->gatewayUpdates($status);
 
-        if ($failure) {
-            return $this->rejectPayment($invoice, $message ?? 'Pembayaran gagal.', (int) $fresh->id, $gatewayData);
-        }
+            if ($status->channel !== null) {
+                $updates['payment_method'] = strtoupper($status->channel);
+            }
 
-        $fresh->update(['gateway_status' => $gatewayStatus]);
+            $fresh->update($updates);
 
-        return $fresh;
+            return match ($status->status) {
+                GatewayStatus::SUCCEEDED => $this->settleLocked($invoice, $fresh, true),
+                GatewayStatus::FAILED => $this->failLocked(
+                    $invoice,
+                    $fresh,
+                    SubscriptionInvoice::STATUS_FAILED,
+                    SubscriptionPayment::STATUS_FAILED,
+                    $status->message ?? 'Pembayaran gagal dikonfirmasi gateway.',
+                    true,
+                ),
+                GatewayStatus::EXPIRED => $this->failLocked(
+                    $invoice,
+                    $fresh,
+                    SubscriptionInvoice::STATUS_EXPIRED,
+                    SubscriptionPayment::STATUS_EXPIRED,
+                    'Sesi pembayaran kedaluwarsa.',
+                    true,
+                ),
+                GatewayStatus::CANCELED => $this->failLocked(
+                    $invoice,
+                    $fresh,
+                    SubscriptionInvoice::STATUS_CANCELED,
+                    SubscriptionPayment::STATUS_CANCELED,
+                    'Pembayaran dibatalkan.',
+                    true,
+                ),
+                default => $fresh,
+            };
+        });
     }
 
     /**
-     * Konfirmasi pembayaran. Dipakai oleh gateway maupun oleh prosedur
-     * pemulihan Super Admin. Invoice dikunci untuk mencegah konfirmasi ganda.
+     * Konfirmasi manual oleh Super Admin untuk pemulihan. Invoice dikunci
+     * untuk mencegah konfirmasi ganda.
      *
      * @param  array<string, mixed>  $gatewayData
      */
@@ -280,60 +353,18 @@ final class SubscriptionBillingService
                 ->lockForUpdate()
                 ->firstOrFail();
 
-            if ($locked->status !== SubscriptionInvoice::STATUS_PENDING_VERIFICATION) {
-                throw ValidationException::withMessages([
-                    'invoice' => 'Tagihan tidak dalam status menunggu verifikasi.',
-                ]);
-            }
-
-            $paymentQuery = SubscriptionPayment::withoutGlobalScope('tenant')
-                ->where('invoice_id', $locked->id)
-                ->where('status', SubscriptionPayment::STATUS_PENDING);
-
-            if ($paymentId !== null) {
-                $paymentQuery->whereKey($paymentId);
-            }
-
-            $payment = $paymentQuery->latest('id')->firstOrFail();
+            $payment = $this->pendingPayment($locked, $paymentId);
 
             $payment->update([
-                'status' => SubscriptionPayment::STATUS_PAID,
-                'verified_at' => now(),
-                'verified_by' => $systemActor ? null : auth()->id(),
-                'paid_at' => $gatewayData['paid_at'] ?? now(),
                 'gateway_status' => $gatewayData['gateway_status'] ?? $payment->gateway_status,
                 'gateway_reference' => $gatewayData['gateway_reference'] ?? $payment->gateway_reference,
             ]);
 
-            $subscription = Subscription::withoutGlobalScope('tenant')
-                ->whereKey($locked->subscription_id)
-                ->lockForUpdate()
-                ->firstOrFail();
-
-            // Periode yang dibayar tidak dimulai ulang: pembayaran membawa
-            // langganan ke status active untuk periode pada invoice.
-            $subscription->update([
-                'status' => Subscription::STATUS_ACTIVE,
-                'current_period_start' => $locked->period_start,
-                'current_period_end' => $locked->period_end,
-            ]);
-
-            $locked->update(['status' => SubscriptionInvoice::STATUS_PAID]);
-
-            $this->recordPaymentAudit('platform.subscription_payment_approved', $payment, [
-                'tenant_id' => $locked->tenant_id,
-                'invoice_number' => $locked->invoice_number,
-                'amount' => $payment->amount,
-                'gateway' => $payment->gateway,
-            ], $systemActor);
-
-            return $payment;
+            return $this->settleLocked($locked, $payment, $systemActor);
         });
     }
 
     /**
-     * Tolak pembayaran yang Gagal dikonfirmasi gateway. Alasan tetap disimpan.
-     *
      * @param  array<string, mixed>  $gatewayData
      */
     public function rejectPayment(
@@ -349,44 +380,191 @@ final class SubscriptionBillingService
                 ->lockForUpdate()
                 ->firstOrFail();
 
-            if ($locked->status !== SubscriptionInvoice::STATUS_PENDING_VERIFICATION) {
-                throw ValidationException::withMessages([
-                    'invoice' => 'Tagihan tidak dalam status menunggu verifikasi.',
-                ]);
-            }
-
-            $paymentQuery = SubscriptionPayment::withoutGlobalScope('tenant')
-                ->where('invoice_id', $locked->id)
-                ->where('status', SubscriptionPayment::STATUS_PENDING);
-
-            if ($paymentId !== null) {
-                $paymentQuery->whereKey($paymentId);
-            }
-
-            $payment = $paymentQuery->latest('id')->firstOrFail();
+            $payment = $this->pendingPayment($locked, $paymentId);
 
             $payment->update([
-                'status' => SubscriptionPayment::STATUS_REJECTED,
-                'rejection_reason' => $reason,
-                'verified_at' => now(),
-                'verified_by' => $systemActor ? null : auth()->id(),
                 'gateway_status' => $gatewayData['gateway_status'] ?? $payment->gateway_status,
                 'gateway_reference' => $gatewayData['gateway_reference'] ?? $payment->gateway_reference,
             ]);
 
-            $locked->update([
-                'status' => SubscriptionInvoice::STATUS_REJECTED,
-                'rejection_note' => $reason,
+            return $this->failLocked(
+                $locked,
+                $payment,
+                SubscriptionInvoice::STATUS_FAILED,
+                SubscriptionPayment::STATUS_FAILED,
+                $reason,
+                $systemActor,
+            );
+        });
+    }
+
+    private function settleLocked(
+        SubscriptionInvoice $invoice,
+        SubscriptionPayment $payment,
+        bool $systemActor,
+    ): SubscriptionPayment {
+        if ($invoice->status !== SubscriptionInvoice::STATUS_AWAITING_PAYMENT
+            || $payment->status !== SubscriptionPayment::STATUS_PENDING) {
+            throw ValidationException::withMessages([
+                'invoice' => 'Tagihan tidak dalam status menunggu pembayaran.',
+            ]);
+        }
+
+        $payment->update([
+            'status' => SubscriptionPayment::STATUS_PAID,
+            'verified_at' => now(),
+            'verified_by' => $systemActor ? null : auth()->id(),
+            'paid_at' => now(),
+        ]);
+
+        $subscription = Subscription::withoutGlobalScope('tenant')
+            ->whereKey($invoice->subscription_id)
+            ->lockForUpdate()
+            ->firstOrFail();
+
+        $subscription->update([
+            'status' => Subscription::STATUS_ACTIVE,
+            'current_period_start' => $invoice->period_start,
+            'current_period_end' => $invoice->period_end,
+            'grace_until' => null,
+        ]);
+
+        $tenant = Tenant::query()->find($invoice->tenant_id);
+
+        if ($tenant !== null && $tenant->status === Tenant::STATUS_SUSPENDED) {
+            $tenant->update(['status' => Tenant::STATUS_ACTIVE]);
+        }
+
+        $invoice->update(['status' => SubscriptionInvoice::STATUS_PAID]);
+
+        $this->recordPaymentAudit('subscription.payment_succeeded', $payment, [
+            'tenant_id' => $invoice->tenant_id,
+            'invoice_number' => $invoice->invoice_number,
+            'amount' => $payment->amount,
+            'gateway' => $payment->gateway,
+        ], $systemActor);
+
+        $this->notifications->paymentSucceeded($invoice, $payment);
+
+        return $payment;
+    }
+
+    private function failLocked(
+        SubscriptionInvoice $invoice,
+        SubscriptionPayment $payment,
+        string $invoiceStatus,
+        string $paymentStatus,
+        string $reason,
+        bool $systemActor,
+    ): SubscriptionPayment {
+        if ($invoice->status !== SubscriptionInvoice::STATUS_AWAITING_PAYMENT
+            || $payment->status !== SubscriptionPayment::STATUS_PENDING) {
+            throw ValidationException::withMessages([
+                'invoice' => 'Tagihan tidak dalam status menunggu pembayaran.',
+            ]);
+        }
+
+        $payment->update([
+            'status' => $paymentStatus,
+            'rejection_reason' => $reason,
+            'verified_at' => now(),
+            'verified_by' => $systemActor ? null : auth()->id(),
+        ]);
+
+        $invoice->update([
+            'status' => $invoiceStatus,
+            'rejection_note' => $reason,
+        ]);
+
+        $subscription = Subscription::withoutGlobalScope('tenant')->findOrFail($invoice->subscription_id);
+        $subscription->update([
+            'status' => Subscription::STATUS_PAST_DUE,
+            'grace_until' => $subscription->grace_until ?? now()->addDays($this->settings->graceDays()),
+        ]);
+
+        $this->recordPaymentAudit('subscription.payment_failed', $payment, [
+            'tenant_id' => $invoice->tenant_id,
+            'invoice_number' => $invoice->invoice_number,
+            'gateway' => $payment->gateway,
+            'reason' => $reason,
+        ], $systemActor);
+
+        $this->notifications->paymentFailed($invoice, $payment);
+
+        return $payment;
+    }
+
+    private function refundLocked(
+        SubscriptionInvoice $invoice,
+        SubscriptionPayment $payment,
+        GatewayStatus $status,
+    ): SubscriptionPayment {
+        $payment->update(array_merge($this->gatewayUpdates($status), [
+            'status' => SubscriptionPayment::STATUS_REFUNDED,
+            'rejection_reason' => 'Pembayaran direfund oleh gateway.',
+        ]));
+
+        $invoice->update([
+            'status' => SubscriptionInvoice::STATUS_REFUNDED,
+            'rejection_note' => 'Pembayaran direfund oleh gateway.',
+        ]);
+
+        Subscription::withoutGlobalScope('tenant')
+            ->whereKey($invoice->subscription_id)
+            ->update([
+                'status' => Subscription::STATUS_PAST_DUE,
+                'grace_until' => now()->addDays($this->settings->graceDays()),
             ]);
 
-            $this->recordPaymentAudit('platform.subscription_payment_rejected', $payment, [
-                'tenant_id' => $locked->tenant_id,
-                'invoice_number' => $locked->invoice_number,
-                'gateway' => $payment->gateway,
-            ], $systemActor);
+        $this->recordPaymentAudit('subscription.payment_refunded', $payment, [
+            'tenant_id' => $invoice->tenant_id,
+            'invoice_number' => $invoice->invoice_number,
+            'gateway' => $payment->gateway,
+        ], true);
 
-            return $payment;
-        });
+        $this->notifications->paymentFailed($invoice, $payment);
+
+        return $payment;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function gatewayUpdates(GatewayStatus $status): array
+    {
+        $updates = [
+            'gateway_status' => $status->rawStatus ?? $status->status,
+            'gateway_checked_at' => now(),
+        ];
+
+        if ($status->transactionId !== null) {
+            $updates['gateway_reference'] = $status->transactionId;
+        }
+
+        if ($status->checkoutId !== null) {
+            $updates['gateway_checkout_id'] = $status->checkoutId;
+        }
+
+        return $updates;
+    }
+
+    private function pendingPayment(SubscriptionInvoice $invoice, ?int $paymentId): SubscriptionPayment
+    {
+        if ($invoice->status !== SubscriptionInvoice::STATUS_AWAITING_PAYMENT) {
+            throw ValidationException::withMessages([
+                'invoice' => 'Tagihan tidak dalam status menunggu pembayaran.',
+            ]);
+        }
+
+        $query = SubscriptionPayment::withoutGlobalScope('tenant')
+            ->where('invoice_id', $invoice->id)
+            ->where('status', SubscriptionPayment::STATUS_PENDING);
+
+        if ($paymentId !== null) {
+            $query->whereKey($paymentId);
+        }
+
+        return $query->latest('id')->firstOrFail();
     }
 
     /**

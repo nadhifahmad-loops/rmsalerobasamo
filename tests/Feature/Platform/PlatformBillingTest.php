@@ -1,6 +1,7 @@
 <?php
 
 use App\Models\PlatformAdmin;
+use App\Models\PlatformSetting;
 use App\Models\Subscription;
 use App\Models\SubscriptionInvoice;
 use App\Models\SubscriptionPayment;
@@ -121,7 +122,7 @@ it('menghitung MRR hanya dari subscription active dan pendapatan hanya dari paym
     platformBillingDataForTest($legacy, $activePlan, Subscription::STATUS_ACTIVE, SubscriptionInvoice::STATUS_PAID, SubscriptionPayment::STATUS_PAID);
 
     $other = Tenant::factory()->create();
-    platformBillingDataForTest($other, $trialPlan, Subscription::STATUS_TRIAL, SubscriptionInvoice::STATUS_PENDING_VERIFICATION, SubscriptionPayment::STATUS_PENDING);
+    platformBillingDataForTest($other, $trialPlan, Subscription::STATUS_TRIALING, SubscriptionInvoice::STATUS_AWAITING_PAYMENT, SubscriptionPayment::STATUS_PENDING);
 
     $admin = platformAdminAccountForTest();
     app(TenantContext::class)->clear();
@@ -133,7 +134,7 @@ it('menghitung MRR hanya dari subscription active dan pendapatan hanya dari paym
             ->component('platform/dashboard')
             ->where('metrics.mrr', 100_000)
             ->where('metrics.revenue', 100_000)
-            ->where('metrics.pending_verification', 1)
+            ->where('metrics.awaiting_payment', 1)
             ->where('metrics.tenants', 2)
             ->where('status_counts.active', 2));
 });
@@ -183,6 +184,37 @@ it('mencatat audit platform saat paket dibuat diperbarui dan dinonaktifkan', fun
             ->where('user_id', $admin->id)
             ->exists())->toBeTrue();
     }
+});
+
+it('hanya super admin yang dapat mengubah masa tenggang tagihan', function () {
+    $owner = User::factory()->owner()->create();
+
+    $this->actingAs($owner)
+        ->put(route('platform.billing-settings.update'), ['grace_days' => 7])
+        ->assertForbidden();
+
+    $admin = platformAdminAccountForTest();
+    app(TenantContext::class)->clear();
+
+    $this->actingAs($admin)
+        ->put(route('platform.billing-settings.update'), ['grace_days' => 0])
+        ->assertSessionHasErrors('grace_days');
+
+    $this->actingAs($admin)
+        ->put(route('platform.billing-settings.update'), ['grace_days' => 7])
+        ->assertRedirect();
+
+    $this->actingAs($admin)
+        ->get(route('platform.billing-settings.index'))
+        ->assertOk()
+        ->assertInertia(fn ($page) => $page
+            ->component('platform/billing-settings')
+            ->where('settings.grace_days', 7)
+            ->where('gateway.name', 'xendit'));
+
+    expect(DB::table('platform_settings')
+        ->where('key', PlatformSetting::KEY_GRACE_DAYS)
+        ->value('value'))->toBe('7');
 });
 
 it('hanya super admin yang dapat mengubah status tenant dan audit tetap tanpa tenant', function () {

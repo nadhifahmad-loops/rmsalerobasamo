@@ -43,7 +43,7 @@ Modul awal:
 7. Reports.
 8. Audit & Settings (profil usaha, pengaturan struk, pajak/biaya sesuai kebijakan).
 9. Tenancy & Registration (tenant, konteks tenant, registrasi trial, isolasi data).
-10. Subscription & Billing (paket, subscription, invoice, pembayaran Midtrans, konfirmasi webhook/rekonsiliasi).
+10. Subscription & Billing (paket, subscription, invoice, pembayaran Xendit via adapter `PaymentGateway`, konfirmasi webhook/rekonsiliasi, masa tenggang, email).
 11. Platform Administration (dashboard, kelola paket/tenant, riwayat invoice).
 
 Setiap modul sebaiknya memiliki controller/request/policy/action/model/test sesuai kebutuhan. Jangan memaksakan struktur folder yang kompleks bila konvensi Laravel sudah cukup.
@@ -109,8 +109,9 @@ Nama route dan payload final mengikuti konvensi proyek, tetapi proses bisnis min
 | Open/close shift | Rekonsiliasi kas | Lock dan validasi shift aktif |
 | Register tenant | Buat tenant + owner + trial | Atomic, username/email unik global, wajib pilih paket |
 | Generate invoices | Tagih periode yang berakhir | Sekali per periode, lewati grandfathered, idempoten |
-| Mulai pembayaran subscription | Buat charge Midtrans untuk invoice | Owner/admin tenant, nominal dari DB, hanya invoice sendiri |
-| Konfirmasi pembayaran gateway | Verifikasi webhook dan rekonsiliasi status | Signature dan nominal divalidasi, idempoten, audit platform tanpa user |
+| Mulai pembayaran subscription | Buat Xendit Payment Session untuk invoice | Owner/admin tenant, nominal dari DB, hanya invoice sendiri |
+| Konfirmasi pembayaran gateway | Verifikasi webhook dan rekonsiliasi status | Callback token, referensi, nominal, dan currency divalidasi; idempoten; audit platform tanpa user |
+| Proses siklus langganan | Pengingat, masa tenggang, suspend/pulihkan tenant | Scheduler harian, konfigurasi Super Admin, data tidak dihapus |
 
 Semua endpoint mutasi harus memerlukan autentikasi dan authorization. Request dari browser tidak boleh menentukan harga final, paid status, cashier ID, atau permission.
 
@@ -280,37 +281,43 @@ Sebelum merge/release:
 
 - `GET/POST /register` — `RegisteredUserController` + `RegisterRequest`; hanya tamu, memakai `RegistrationService`.
 - `GET /subscription`, `POST /subscription/invoices/{invoice}/pay` — `Subscription\SubscriptionController` dan `PayInvoiceController`. Route ini sengaja tidak memakai middleware `tenant.active` agar tenant suspended tetap dapat membayar dan memulihkan akses.
-- `POST /billing/midtrans/notify` — `MidtransNotificationController`, tanpa auth dan dikecualikan dari CSRF. Autorisasi diganti verifikasi signature dan nominal.
+- `POST /billing/{gateway}/notify` — `PaymentGatewayNotificationController`, hanya `xendit|midtrans`, tanpa auth dan dikecualikan dari CSRF. Autorisasi diganti verifikasi callback token/signature, referensi, nominal, dan currency.
+- `GET/POST /platform/billing-settings` — `BillingSettingsController` dengan `UpdateBillingSettingsRequest` untuk mengubah masa tenggang.
 - `/platform` — `Platform\{Dashboard,Plan,Tenant,Invoice}Controller` dengan middleware `platform`. Halaman invoice bersifat read-only untuk konfirmasi gateway.
-- Konfirmasi/rejection memakai `SubscriptionBillingService` tanpa `TenantContext`. `AuditLog::recordSystem()` dipakai untuk aktor gateway, sementara `recordPlatform()` hanya untuk prosedur pemulihan oleh Super Admin.
+- Konfirmasi/kegagalan memakai `SubscriptionBillingService` dan `PaymentWebhookService` tanpa `TenantContext`. `AuditLog::recordSystem()` dipakai untuk aktor gateway, sementara `recordPlatform()` hanya untuk prosedur pemulihan oleh Super Admin.
 
 ### Service dan aturan implementasi
 
-- `RegistrationService::register()` membuat `Tenant`, `BusinessSetting`, `User` owner + role, dan `Subscription` trial dalam satu `DB::transaction()`. Kegagalan karena unique constraint melempar `QueryException` dan menggulung seluruh baris; konteks tenant dikembalikan di `finally`.
-- `SubscriptionBillingService` memusatkan generate invoice, inisiasi pembayaran, konfirmasi, dan rejection. Nominal selalu dibaca dari database. Konfirmasi memakai lock baris dan menolak transisi status yang tidak sah.
-- `SubscriptionsGenerateInvoicesCommand` dijadwalkan harian `01:00 Asia/Jakarta` dengan `withoutOverlapping()` di `routes/console.php`. Generator memakai `trial_ends_at` sebagai `period_start` bila dijalankan sebelum trial benar-benar habis dan mengandalkan unique `(subscription_id, period_start)` untuk idempotensi.
-- Model langganan memakai `BelongsToTenant` kecuali `SubscriptionPlan`. `SubscriptionInvoice::payments()` secara eksplisit memakai foreign key `invoice_id`.
-- `config/pos/billing.php` memuat batas trial, ukuran halaman, dan batas ukuran bukti lama; jalur Midtrans tidak menerima upload.
+- `RegistrationService::register()` membuat `Tenant`, `BusinessSetting`, `User` owner + role, dan `Subscription` `trialing` dalam satu `DB::transaction()`. Kegagalan karena unique constraint melempar `QueryException` dan menggulung seluruh baris; konteks tenant dikembalikan di `finally`.
+- `SubscriptionBillingService` memusatkan generate invoice, inisiasi pembayaran, konfirmasi, refund, dan reaktivasi tenant. Nominal selalu dibaca dari database. Konfirmasi memakai lock baris dan menolak transisi status yang tidak sah.
+- `PaymentWebhookService` mencatat event, memverifikasi tanda tangan, mencocokkan referensi/nominal/currency, lalu menerapkan status secara idempoten. Event out-of-order dan replay tidak mengubah status terminal.
+- `SubscriptionsGenerateInvoicesCommand` dijadwalkan harian `01:00 Asia/Jakarta`, `subscriptions:process-lifecycle` harian `02:00 Asia/Jakarta`, dan `subscriptions:reconcile-gateway` tiap jam, semuanya `withoutOverlapping()` di `routes/console.php`. Generator memakai `trial_ends_at` sebagai `period_start` bila dijalankan sebelum trial benar-benar habis dan mengandalkan unique `(subscription_id, period_start)` untuk idempotensi.
+- Model langganan memakai `BelongsToTenant` kecuali `SubscriptionPlan`, `PaymentWebhookEvent`, `PaymentGatewayTransaction`, dan `PlatformSetting`. `SubscriptionInvoice::payments()` secara eksplisit memakai foreign key `invoice_id`.
+- `config/billing.php` memuat provider aktif, daftar adapter, currency/country, return URL, grace default, dan toggle email. Kredensial dibaca dari `config/services.php` dan hanya berasal dari environment.
 
-### 19. Catatan implementasi Phase 3 — billing Midtrans
+### 19. Catatan implementasi Phase 3 — billing otomatis Xendit
 
-- `MidtransGateway` adalah satu-satunya tempat yang memanggil Snap API dan Status API. Kredensial dibaca dari `config('services.midtrans')` dan tidak pernah dikirim ke browser atau log.
-- `createCharge()` mengirim `order_id`, `gross_amount` dari invoice, snapshot paket, dan nama tenant. Browser hanya menerima `redirect_url`; status `paid` tidak pernah dipercaya dari sisi klien.
-- Webhook memakai `hash_equals()` terhadap `sha512(order_id + status_code + gross_amount + server_key)`. Nominal dibandingkan dengan invoice sebelum status diubah.
-- `applyGatewayStatus()` menolak payment yang sudah berstatus terminal, mengunci payment, lalu memanggil `approvePayment()` atau `rejectPayment()` pada invoice yang sama. Unique `gateway_order_id` dan `gateway_reference` mengikat idempotensi di database.
-- `subscriptions:reconcile-midtrans` berjalan tiap jam dengan `withoutOverlapping()` dan memakai Status API; ini jalur utama saat staging lokal belum bisa menerima webhook publik.
-- Migration `2026_11_29_000001_add_gateway_fields_to_subscription_payments.php` bersifat additif dan membuat `proof_path` nullable agar payment lama tetap terbaca sebagai histori.
+- `PaymentGateway` mendefinisikan kontrak `createCheckout`, `fetchStatus`, `verifyWebhook`, `parseWebhook`, dan `webhookEventKey`. `GatewayRegistry` memilih adapter dari `BILLING_GATEWAY`; business logic tidak bergantung pada provider tertentu.
+- `XenditGateway` adalah satu-satunya tempat yang memanggil `POST /sessions` dan `GET /sessions/{session_id}`. Kredensial dibaca dari `config('services.xendit')`, memakai Basic Auth, dan tidak pernah dikirim ke browser atau log.
+- `createCheckout()` mengirim `reference_id`, `session_type=PAY`, `mode=PAYMENT_LINK`, `amount`, `currency=IDR`, `country=ID`, description, customer, dan metadata. Browser hanya menerima `payment_link_url`; status `paid` tidak pernah dipercaya dari klien.
+- Webhook diverifikasi dengan `hash_equals()` terhadap header `x-callback-token`; `business_id` dicocokkan bila dikonfigurasi. Event yang dikenali: `payment_session.completed`, `payment_session.expired`, `payment.capture`, `payment.failure`, dan `refund.succeeded`.
+- `PaymentWebhookService` menyimpan event log sebelum memproses, mengunci baris event, menolak replay, memvalidasi referensi/nominal/currency terhadap invoice, lalu memanggil `SubscriptionBillingService`. Status terminal tidak ditimpa oleh event terlambat.
+- `applyGatewayStatus()` menolak payment yang sudah terminal, mengunci payment/invoice, lalu menerapkan status baru, audit sistem, dan notifikasi email. Unique `gateway_order_id`, `gateway_checkout_id`, dan `gateway_reference` mengikat idempotensi di database.
+- `subscriptions:reconcile-gateway --gateway=xendit` berjalan tiap jam dengan `withoutOverlapping()` dan memakai `GET /sessions/{session_id}` untuk status tertunda; `subscriptions:process-lifecycle` mengelola pengingat, grace period, dan suspend tenant.
+- Migrasi `2026_11_30_000001` memetakan status lama ke kosakata baru tanpa mengganti tabel; `000002` menambah tabel audit gateway/webhook; `000003` menambah `platform_settings` untuk grace days.
+- `BillingSettings` membaca nilai dari DB dengan fallback `BILLING_GRACE_DAYS` dan membatasi 1–30 hari. Super Admin mengubahnya lewat `/platform/billing-settings` dengan audit `platform.billing_settings_updated`.
+- `SubscriptionNotificationService` mengirim email on-demand ke owner/admin tenant, email tenant, dan Super Admin. Kegagalan email dicatat dengan `Log::error()` dan tidak membatalkan transaksi.
 
 ### Frontend
 
 - Halaman baru: `auth/register`, `subscription/index`, `platform/dashboard`, `platform/plans`, `platform/tenants`, `platform/tenants/show`, `platform/invoices`, `platform/invoices/show`.
-- Komponen bersama: `platform/plan-form`, `subscription/proof-upload-form`, `platform/status-badge`, `platform/format-date`, dan tipe `types/platform.ts`.
+- Komponen bersama: `platform/plan-form`, `platform/status-badge`, `platform/format-date`, `platform/billing-settings`, dan tipe `types/platform.ts`. Form unggah bukti tidak lagi dipakai.
 - Layout `layouts/platform/layout.tsx` menyediakan navigasi platform terpisah. Navigasi tenant ditambahkan di `app-sidebar.tsx` dan `mobile-bottom-nav.tsx`; `is_platform_admin` dibagikan lewat `types/index.ts`.
 - Seluruh URL internal frontend memakai helper `route()`; yang tersisa hanyalah asset statis `/images/...`.
 
 ### Pengujian dan verifikasi
 
 - Test baru: `tests/Feature/Subscription/RegistrationTest.php`, `SubscriptionBillingTest.php`, dan `tests/Feature/Platform/PlatformBillingTest.php`.
-- Cakupan negatif: username/email duplikat tanpa tenant tersisa, rollback registrasi, invoice lintas tenant tidak terlihat, bukti lintas tenant 404, kasir ditolak upload, nominal form diabaikan, tenant suspended tetap bisa bayar tetapi tidak masuk POS, approval ganda ditolak, reject lalu resubmit, duplicate invoice dicegah, grandfathered tidak ditagih, MRR/pendapatan hanya dari status yang ditentukan, owner/akun platform tanpa `platform_admins` ditolak dari `/platform`.
+- Cakupan negatif: username/email duplikat tanpa tenant tersisa, rollback registrasi, invoice lintas tenant tidak terlihat, invoice tenant lain 404, kasir ditolak membayar, nominal form diabaikan, tenant suspended tetap bisa bayar tetapi tidak masuk POS, webhook token/nominal/currency salah ditolak, replay webhook tidak menulis audit kedua, approval ganda ditolak, gagal/expired lalu resubmit, duplicate invoice dicegah, grandfathered tidak ditagih, grace period menyuspend tenant dan pembayaran memulihkannya, email terkirim sekali, MRR/pendapatan hanya dari status yang ditentukan, owner/akun platform tanpa `platform_admins` ditolak dari `/platform`.
 - Bug yang ditemukan dan diperbaiki saat menulis test: foreign key relasi `SubscriptionInvoice::payments()` salah, fake image test bergantung ekstensi GD, `active_order_id` null belum dinarrowing di `route()`, dan import `Link` tidak terpakai.
 - Migration diverifikasi `up` → `down` → `up` pada SQLite isolat. MySQL smoke belum dijalankan karena client tidak tersedia; risiko tetap terbuka untuk deployment produksi.

@@ -16,6 +16,11 @@ interface Props {
     invoices: PlatformInvoicePage;
 }
 
+const GATEWAY_LABEL: Record<string, string> = {
+    xendit: 'Xendit',
+    midtrans: 'Midtrans',
+};
+
 export default function SubscriptionIndex({ subscription, invoices }: Props) {
     const { props } = usePage<SharedData>();
     const canManage = Boolean(props.auth.user?.permissions['manage-subscription']);
@@ -53,6 +58,11 @@ export default function SubscriptionIndex({ subscription, invoices }: Props) {
                             <p className="text-muted-foreground">Harga per periode</p>
                             <p>{formatRupiah(subscription.plan?.price ?? 0)}</p>
                         </div>
+                        {subscription.grace_until && subscription.status === 'past_due' && (
+                            <p className="text-muted-foreground sm:col-span-2">
+                                Batas pembayaran: {formatDate(subscription.grace_until)}. Setelah itu akses POS ditangguhkan; data tetap tersimpan.
+                            </p>
+                        )}
                         {subscription.grandfathered && (
                             <p className="text-muted-foreground sm:col-span-2">
                                 Akun ini menggunakan status khusus: tidak ada trial berjalan dan tidak ada tagihan otomatis.
@@ -68,7 +78,7 @@ export default function SubscriptionIndex({ subscription, invoices }: Props) {
                     ) : (
                         invoices.data.map((invoice) => {
                             const pending = invoice.payments?.find((payment) => payment.status === 'pending');
-                            const canPay = canManage && ['unpaid', 'rejected'].includes(invoice.status);
+                            const canPay = canManage && ['pending', 'failed', 'expired'].includes(invoice.status);
 
                             return (
                                 <Card key={invoice.id}>
@@ -91,22 +101,17 @@ export default function SubscriptionIndex({ subscription, invoices }: Props) {
                                         {invoice.payments?.map((payment) => (
                                             <div key={payment.id} className="mt-3 space-y-1 border-t pt-3 text-sm">
                                                 <p className="font-medium">
-                                                    {payment.payment_number} · {payment.gateway === 'midtrans' ? 'Midtrans' : payment.payment_method}
+                                                    {payment.payment_number} · {GATEWAY_LABEL[payment.gateway ?? ''] ?? payment.payment_method}
                                                 </p>
                                                 <p className="text-muted-foreground">
                                                     Status gateway: {payment.gateway_status ?? '—'} · {formatRupiah(payment.amount)}
                                                 </p>
                                                 {payment.paid_at && <p className="text-muted-foreground">Dibayar: {formatDate(payment.paid_at)}</p>}
                                                 {payment.rejection_reason && <p>Alasan: {payment.rejection_reason}</p>}
-                                                {payment.proof_url && (
-                                                    <a href={payment.proof_url} target="_blank" rel="noreferrer" className="underline">
-                                                        Lihat bukti lama
-                                                    </a>
-                                                )}
                                             </div>
                                         ))}
 
-                                        {invoice.status === 'pending_verification' && pending?.gateway_redirect_url && (
+                                        {invoice.status === 'awaiting_payment' && pending?.gateway_redirect_url && (
                                             <a
                                                 href={pending.gateway_redirect_url}
                                                 target="_blank"
@@ -122,9 +127,9 @@ export default function SubscriptionIndex({ subscription, invoices }: Props) {
                                                 type="button"
                                                 className="mt-4"
                                                 onClick={() => pay(invoice.id)}
-                                                disabled={processingInvoice === invoice.id}
+                                                disabled={processingInvoice === invoice.id || pending !== undefined}
                                             >
-                                                {processingInvoice === invoice.id ? 'Membuka pembayaran…' : 'Bayar via Midtrans'}
+                                                {processingInvoice === invoice.id ? 'Membuka pembayaran…' : 'Bayar sekarang'}
                                             </Button>
                                         )}
                                     </CardContent>

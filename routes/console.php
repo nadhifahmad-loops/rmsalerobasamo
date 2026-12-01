@@ -13,7 +13,13 @@ Schedule::command('subscriptions:generate-invoices')
     ->timezone('Asia/Jakarta')
     ->withoutOverlapping();
 
-// Jalur konfirmasi utama saat staging belum punya URL publik untuk webhook.
-Schedule::command('subscriptions:reconcile-midtrans')
+// Webhook belum tersedia di staging lokal tanpa URL publik, sehingga status
+// pembayaran disinkronkan lewat API gateway secara berkala.
+Schedule::command('subscriptions:reconcile-gateway')
     ->hourly()
+    ->withoutOverlapping();
+
+Schedule::command('subscriptions:process-lifecycle')
+    ->dailyAt('02:00')
+    ->timezone('Asia/Jakarta')
     ->withoutOverlapping();

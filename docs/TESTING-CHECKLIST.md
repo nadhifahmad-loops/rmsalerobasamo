@@ -316,7 +316,7 @@ Cakupan test baru: query/create/update lintas tenant ditolak, `tenant_id` tidak 
 
 Belum diverifikasi pada Phase 1: alur registrasi trial, paket/subscription/invoice, upload bukti bayar, verifikasi Super Admin, dan halaman `/platform` karena memang belum diimplementasikan.
 
-## 20. Verifikasi Phase 2 — registrasi, langganan, dan billing platform
+## 20. Verifikasi Phase 2 — registrasi, langganan, dan billing platform (catatan historis)
 
 Perintah dan hasil yang dijalankan pada 28 November 2026:
 
@@ -376,7 +376,7 @@ Perintah dan hasil:
 
 Catatan: smoke ini mengubah skema database lokal `padang_pos` dengan menambahkan migration yang memang tertunda; tidak ada baris bisnis yang dihapus atau diubah. Data produksi belum tersentuh. Uji konkurensi approval kemudian ditambahkan di §23. Pemeriksaan browser/perangkat/printer nyata tetap menjadi pekerjaan tersisa.
 
-## 22. Smoke staging lokal dan runbook deploy
+## 22. Smoke staging lokal dan runbook deploy (catatan historis)
 
 Setelah commit `4041881` terpush ke `origin/main`, pemilik menyetujui asumsi akses tenant `suspended`/`inactive` apa adanya dan memilih staging lokal MySQL sebelum staging remote/produksi.
 
@@ -406,7 +406,7 @@ Dokumentasi baru/terkait: `docs/DEPLOYMENT.md` berisi runbook staging/produksi, 
 
 Keputusan staging: staging lokal dinyatakan cukup karena pemilik tidak memiliki kartu kredit. Oracle, Render, dan Koyeb umumnya meminta kartu untuk verifikasi, sehingga tidak dipakai. Jika suatu saat nanti dibutuhkan staging remote tanpa kartu, opsi yang mungkin adalah Fly.io dengan credit awal $1 (Docker + MySQL, sementara) atau GitHub Codespaces sesuai kuota; keduanya perlu peninjauan biaya/kuota tersendiri.
 
-## 23. Uji konkurensi approval Super Admin
+## 23. Uji konkurensi approval Super Admin (catatan historis, masih dijalankan ulang)
 
 Ditambahkan setelah penjelasan konsep billing manual kepada pemilik. Tujuannya menutup risiko dua verifier menyetujui invoice yang sama secara bersamaan.
 
@@ -435,7 +435,7 @@ Hasil:
 - Pemeriksaan prefiks `conc-`, `CONC-`, `CONCPAY-`, `concadmin_`, dan audit platform: **0 baris tersisa**.
 - Kredensial DB dilewatkan lewat environment proses worker, tidak ditulis ke file/repo, dan tidak dicetak ke log.
 
-## 24. Verifikasi Phase 3 — pembayaran Midtrans
+## 24. Verifikasi Phase 3 — pembayaran Midtrans (catatan historis, digantikan oleh §25)
 
 Pemilik mengganti alur transfer manual (§20 dan §22 adalah catatan historis) dengan Midtrans. Auto-debit/recurring dan notifikasi email ditunda; tujuan fase ini hanya gateway + konfirmasi webhook/rekonsiliasi. Dijalankan pada 29 November 2026.
 
@@ -473,3 +473,38 @@ Keterbatasan yang tetap terbuka:
 - Webhook belum diuji dari Midtrans karena tidak ada URL publik; jalur rekonsiliasi yang diuji.
 - Notifikasi email (`Invoice terbit` ke owner + admin tenant + Super Admin) sudah diputuskan tetapi belum diimplementasikan.
 - Pemeriksaan desktop/mobile masih berupa review struktur dan build produksi, bukan perangkat fisik.
+
+## 25. Verifikasi billing otomatis Xendit — Standard Automated Payment
+
+Dijalankan pada 30 November 2026. Bagian ini menggantikan §24: provider aktif adalah Xendit, status invoice/subscription memakai kosakata baru, notifikasi email sudah diimplementasikan, dan alur unggah bukti/approve-reject manual tidak lagi tersedia. Automatic Recurring Payment masih ditunda sampai Standard stabil.
+
+### Perubahan yang diuji
+
+- Adapter `PaymentGateway` + `GatewayRegistry`: `XenditGateway` aktif, `MidtransGateway` tetap sebagai implementasi kedua.
+- `SubscriptionBillingService` memakai status invoice `pending`/`awaiting_payment`/`paid`/`failed`/`expired`/`canceled`/`refunded` dan status subscription `trialing`/`active`/`past_due`/`expired`/`canceled`/`suspended`.
+- `PaymentWebhookService` mencatat `payment_webhook_events`, memverifikasi `x-callback-token` dan `business_id`, mencocokkan referensi/nominal/currency, serta menangani replay dan event out-of-order.
+- Command `subscriptions:reconcile-gateway --gateway=xendit` dan `subscriptions:process-lifecycle` (pengingat, grace 5 hari yang dapat diubah, suspend/pulihkan tenant).
+- Email `SubscriptionBillingNotification`: invoice terbit, pengingat, sukses, gagal, dan langganan berakhir ke owner/admin tenant, email tenant, dan Super Admin.
+- Halaman `/platform/billing-settings` mengubah `billing.grace_days` dengan validasi server-side dan audit platform.
+
+### Hasil automated test
+
+- `php artisan test --colors=never --compact` — **217 passed, 1 skipped (1448 assertions)**. Test Xendit mencakup isolasi tenant, kasir ditolak, tenant suspended boleh bayar, checkout nominal dari DB, webhook sukses + replay, token/nominal invalid, expired lalu bayar ulang, refund, invoice sekali per periode, grandfathered tidak ditagih, rekonsiliasi gateway, grace/suspend/pulih, email terkirim sekali, dan approval ganda ditolak.
+- `php artisan test tests/Feature/Platform/PlatformBillingTest.php --filter='masa tenggang tagihan'` — **1 passed (19 assertions)**: owner ditolak, nilai `0` ditolak, `7` tersimpan, halaman menampilkan gateway `xendit`.
+- `php artisan test tests/Unit/SubscriptionApprovalConcurrencyTest.php --colors=never` dengan `DB_CONNECTION=mysql`, `DB_DATABASE=padang_pos`, dan `POS_MYSQL_CONCURRENCY_TEST=true` — **1 passed (11 assertions)**: tepat satu worker berhasil, satu `ValidationException`, audit `subscription.payment_succeeded` tunggal.
+
+### Database dan quality gate
+
+- Backup sebelum migrasi: `C:/Users/LENOVO/AppData/Local/Temp/opencode/padang_pos_backup_20261130_041412.json`.
+- `php artisan migrate --force --no-interaction` — tiga migrasi `2026_11_30_000001/000002/000003` **DONE**; tidak memakai `migrate:fresh`.
+- `php C:/Users/LENOVO/AppData/Local/Temp/opencode/verify_mysql_smoke.php <backup>` — **RESULT=OK**: jumlah baris tabel lama sesuai backup, `tenant_id` bisnis terisi, tenant legacy tetap `active`, tabel langganan hadir, index/FK `payments` utuh. Dijalankan lagi setelah uji konkurensi dengan hasil **RESULT=OK**.
+- `./vendor/bin/pint.bat --test` — **passed**.
+- `npx tsc --noEmit`, `npx eslint .`, `npm run format:check`, `npm run build`, `git diff --check` — **bersih/sukses**.
+
+### Keterbatasan yang tetap terbuka
+
+- Tidak ada kredensial sandbox/live Xendit pemilik, sehingga tidak ada charge live; test memakai `Http::fake()` dan callback token buatan.
+- Tidak ada URL webhook HTTPS publik, sehingga verifikasi webhook dari dashboard Xendit belum dapat dilakukan; jalur rekonsiliasi yang diuji.
+- Tarif dan syarat aktivasi merchant Xendit belum diverifikasi dari sumber yang dapat diakses; jangan menyatakan biaya atau kelayakan pendaftaran final sebelum dikonfirmasi pemilik.
+- Metode pembayaran tersimpan/tokenisasi dan recurring subscription provider belum diimplementasikan sampai Standard stabil; tidak ada auto-debit tanpa persetujuan eksplisit.
+- Pemeriksaan desktop/mobile masih berupa review struktur, build, dan test Inertia, bukan perangkat fisik dengan browser nyata.

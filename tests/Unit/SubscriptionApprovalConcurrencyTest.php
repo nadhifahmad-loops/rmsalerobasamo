@@ -90,7 +90,7 @@ it('hanya mengizinkan satu approval saat dua verifier menyetujui invoice yang sa
         $subscription->setConnection($connectionName);
         $subscription->fill([
             'plan_id' => $planId,
-            'status' => Subscription::STATUS_TRIAL,
+            'status' => Subscription::STATUS_TRIALING,
             'trial_ends_at' => $periodStart,
         ])->save();
         $subscriptionId = (int) $subscription->id;
@@ -106,7 +106,7 @@ it('hanya mengizinkan satu approval saat dua verifier menyetujui invoice yang sa
             'period_start' => $periodStart,
             'period_end' => $periodStart->copy()->addMonth(),
             'due_at' => $periodStart,
-            'status' => SubscriptionInvoice::STATUS_PENDING_VERIFICATION,
+            'status' => SubscriptionInvoice::STATUS_AWAITING_PAYMENT,
         ])->save();
         $invoiceId = (int) $invoice->id;
 
@@ -217,13 +217,13 @@ it('hanya mengizinkan satu approval saat dua verifier menyetujui invoice yang sa
             ->and($successes)->toBe(1)
             ->and($errors)->toHaveCount(1)
             ->and($errors[0]['class'] ?? null)->toBe(ValidationException::class)
-            ->and($errors[0]['message'] ?? null)->toContain('menunggu verifikasi');
+            ->and($errors[0]['message'] ?? null)->toContain('menunggu pembayaran');
 
         $invoiceRow = $db->table('subscription_invoices')->where('id', $invoiceId)->firstOrFail();
         $paymentRows = $db->table('subscription_payments')->where('invoice_id', $invoiceId)->get();
         $subscriptionRow = $db->table('subscriptions')->where('id', $subscriptionId)->firstOrFail();
         $auditCount = $db->table('audit_logs')
-            ->where('action', 'platform.subscription_payment_approved')
+            ->where('action', 'subscription.payment_succeeded')
             ->where('entity_type', 'subscription_payment')
             ->where('entity_id', $paymentId)
             ->whereNull('tenant_id')

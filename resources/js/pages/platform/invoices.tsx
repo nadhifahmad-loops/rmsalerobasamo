@@ -18,10 +18,13 @@ interface Props {
 
 const statusOptions = [
     ['', 'Semua status'],
-    ['unpaid', 'Belum dibayar'],
-    ['pending_verification', 'Menunggu verifikasi'],
+    ['pending', 'Belum dibayar'],
+    ['awaiting_payment', 'Menunggu pembayaran'],
     ['paid', 'Lunas'],
-    ['rejected', 'Ditolak'],
+    ['failed', 'Gagal'],
+    ['expired', 'Kedaluwarsa'],
+    ['canceled', 'Dibatalkan'],
+    ['refunded', 'Direfund'],
 ];
 
 export default function PlatformInvoices({ invoices, filters }: Props) {
@@ -33,7 +36,7 @@ export default function PlatformInvoices({ invoices, filters }: Props) {
     };
 
     return (
-        <PlatformLayout title="Tagihan langganan" description="Verifikasi bukti pembayaran yang dikirim tenant">
+        <PlatformLayout title="Tagihan langganan" description="Pantau tagihan dan konfirmasi otomatis dari gateway pembayaran">
             <form onSubmit={submit} className="flex flex-wrap items-end gap-3">
                 <div className="grid gap-2">
                     <Label htmlFor="status">Status</Label>
